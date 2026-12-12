@@ -7,9 +7,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"maps"
+	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -17,58 +18,107 @@ import (
 
 const presenceLease = 15 * time.Second
 
+type presenceResult uint8
+
+const (
+	presenceUnconfirmed presenceResult = iota
+	presenceConfirmed
+	presenceRejected
+)
+
+var errPresenceKey = errors.New("presence host key did not match")
+
 // markPresent counts a phone as online now, as one that just answered pairing, without waiting for the next round.
 func (h *hub) markPresent(ip string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.presence == nil {
-		h.presence = make(map[string]time.Time)
-	}
-	h.presence[ip] = time.Now().Add(presenceLease)
-	h.publishSnapshotLocked()
+	h.markPresentLocked(ip, time.Now())
 }
 
-func (h *hub) watchPresence(ctx context.Context, check func(context.Context, string) bool) {
+func (h *hub) markPresentLocked(ip string, now time.Time) {
+	wasOnline := now.Before(h.presence[ip])
+	h.presence[ip] = now.Add(presenceLease)
+	if !wasOnline {
+		h.publishSnapshotLocked()
+	}
+}
+
+// clearPresence drops cached online leases immediately (e.g. when the owner forgets a device).
+func (h *hub) clearPresence(ips ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.presenceGeneration++
+	changed := false
+	for _, ip := range ips {
+		if _, ok := h.presence[ip]; ok {
+			delete(h.presence, ip)
+			changed = true
+		}
+	}
+	if changed {
+		h.publishSnapshotLocked()
+	}
+	h.wakePresence()
+}
+
+func (h *hub) wakePresence() {
+	select {
+	case h.presenceWake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *hub) watchPresence(ctx context.Context, targets func() []string, check func(context.Context, string) presenceResult) {
 	var refresh chan struct{}
 	for ctx.Err() == nil {
 		h.mu.Lock()
-		if h.expireLANLocked(time.Now()) {
+		now := time.Now()
+		generation := h.presenceGeneration
+		changed := h.expireLANLocked(now)
+		for ip, until := range h.presence {
+			if !now.Before(until) {
+				delete(h.presence, ip)
+				changed = true
+			}
+		}
+		if changed {
 			h.publishSnapshotLocked()
 		}
-		candidates := h.phonesLocked()
 		h.mu.Unlock()
 
-		next := make(map[string]time.Time)
-		var mu sync.Mutex
 		var checks sync.WaitGroup
-		for _, p := range candidates {
+		for _, ip := range targets() {
 			checks.Go(func() {
-				probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+				timeout := 4 * time.Second
+				addr, _ := netip.ParseAddr(ip)
+				if accountlessPrefix.Contains(addr) {
+					// A cold Tailcat path needs relay registration, a WireGuard handshake, and HTTPS. Keep
+					// the first attempt alive through retransmits instead of repeatedly cutting it short.
+					timeout = 9 * time.Second
+				}
+				probe, cancel := context.WithTimeout(ctx, timeout)
 				defer cancel()
-				if check(probe, p.IP) {
-					mu.Lock()
-					next[p.IP] = time.Now().Add(presenceLease)
-					mu.Unlock()
+				result := check(probe, ip)
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if h.presenceGeneration != generation || ctx.Err() != nil {
+					return
+				}
+				// Publish each answer as it arrives. A timeout keeps the last confirmed lease; an identity
+				// or authorization rejection invalidates it immediately.
+				switch result {
+				case presenceConfirmed:
+					h.markPresentLocked(ip, time.Now())
+				case presenceRejected:
+					if _, ok := h.presence[ip]; ok {
+						delete(h.presence, ip)
+						h.publishSnapshotLocked()
+					}
 				}
 			})
 		}
 		checks.Wait()
 
-		h.mu.Lock()
-		now := time.Now()
-		// In the background, one slow check over a relay must not flip a phone offline: it keeps its lease until
-		// the lease runs out. A refresh the owner asked for shows what the phones answer now.
-		for _, p := range candidates {
-			if _, ok := next[p.IP]; !ok && refresh == nil && now.Before(h.presence[p.IP]) {
-				next[p.IP] = h.presence[p.IP]
-			}
-		}
-		changed := !maps.EqualFunc(h.presence, next, func(old, _ time.Time) bool { return now.Before(old) })
-		h.presence = next
-		if changed {
-			h.publishSnapshotLocked()
-		}
-		h.mu.Unlock()
 		if refresh != nil {
 			close(refresh)
 			refresh = nil
@@ -77,6 +127,7 @@ func (h *hub) watchPresence(ctx context.Context, check func(context.Context, str
 		timer := time.NewTimer(5 * time.Second)
 		select {
 		case refresh = <-h.presenceChecks:
+		case <-h.presenceWake:
 		case <-timer.C:
 		case <-ctx.Done():
 		}
@@ -99,43 +150,81 @@ func (h *hub) refreshPresence(ctx context.Context) bool {
 	}
 }
 
+func (ps *proxySet) presenceTargets() []string {
+	ps.mu.Lock()
+	pins := ps.pinsLocked()
+	ps.mu.Unlock()
+	ps.hub.mu.Lock()
+	phones := ps.hub.phonesLocked()
+	ps.hub.mu.Unlock()
+	active := make(map[string]bool, len(phones))
+	for _, p := range phones {
+		active[p.IP] = true
+	}
+	targets := make([]string, 0, len(pins))
+	for ip := range pins {
+		addr, _ := netip.ParseAddr(ip)
+		// A paired LAN address can answer before discovery. dialLan still requires an attached local subnet.
+		if active[ip] || lanAddress(addr) {
+			targets = append(targets, ip)
+		}
+	}
+	return targets
+}
+
 // Ask only previously paired hosts. The response carries no device metadata and renews no remote session.
-func (ps *proxySet) checkPresence(ctx context.Context, ip string) bool {
+func (ps *proxySet) checkPresence(ctx context.Context, ip string) presenceResult {
 	pin := ps.pinFor(ip)
 	token := ps.tokens.get(pin)
 	if token == "" {
-		return false
+		return presenceRejected
 	}
 	addr, target, err := phoneTarget(ip)
 	if err != nil {
-		return false
+		return presenceRejected
 	}
 	target.Path = "/api/presence"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
-		return false
+		return presenceRejected
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		DialContext: func(dialCtx context.Context, network, address string) (net.Conn, error) {
 			if ps.dialFn == nil && ps.accountless != nil && accountlessPrefix.Contains(addr) {
 				port, _ := strconv.ParseUint(target.Port(), 10, 16)
+				// The transport may detach a dial from its request. Keep presence retries within this probe's budget.
 				return ps.accountless.dialPresence(ctx, ip, uint16(port))
 			}
-			return ps.dial(ctx, network, address)
+			return ps.dial(dialCtx, network, address)
 		},
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12, InsecureSkipVerify: true,
 			VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-				return verifyPhoneKey(pin, raw)
+				if err := verifyPhoneKey(pin, raw); err != nil {
+					return errPresenceKey
+				}
+				return nil
 			},
 		},
 		DisableKeepAlives: true,
 	}
 	res, err := transport.RoundTrip(req)
 	if err != nil {
-		return false
+		if errors.Is(err, errPresenceKey) {
+			return presenceRejected
+		}
+		return presenceUnconfirmed
 	}
 	defer res.Body.Close()
-	return res.StatusCode == http.StatusNoContent && ps.pinFor(ip) == pin && ps.tokens.get(pin) == token
+	if ps.pinFor(ip) != pin || ps.tokens.get(pin) != token {
+		return presenceUnconfirmed
+	}
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return presenceRejected
+	}
+	if res.StatusCode == http.StatusNoContent {
+		return presenceConfirmed
+	}
+	return presenceUnconfirmed
 }

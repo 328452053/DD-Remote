@@ -66,6 +66,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ybblab.ddremote.InputDiagnostics
 import com.ybblab.ddremote.R
 import com.ybblab.ddremote.access.AccessController
 import com.ybblab.ddremote.access.AccessMethod
@@ -78,6 +79,8 @@ import com.ybblab.ddremote.ui.theme.StatusWarning
 import com.ybblab.ddremote.adb.AirModePairingManager.PairingState
 import com.ybblab.ddremote.adb.NetworkAdb
 import com.ybblab.ddremote.adb.messageRes
+import java.text.DateFormat
+import java.util.Date
 
 /**
  * How the engine gets the shell identity: the four ways as cards, then what the chosen way needs a step at a
@@ -97,6 +100,7 @@ fun AccessContent(
     doneLabel: String,
     onDone: () -> Unit,
     engineRunning: kotlinx.coroutines.flow.StateFlow<Boolean>,
+    lastInputDenial: kotlinx.coroutines.flow.StateFlow<InputDiagnostics.Denial?>? = null,
     setupStep: Int? = null,
     header: @Composable () -> Unit = {},
 ) {
@@ -190,6 +194,7 @@ fun AccessContent(
     if (comparing) MethodComparison(onClose = { comparing = false })
     val inSettings = title.isNotEmpty()
     val inSetup = setupStep != null
+    val inputDenial = lastInputDenial?.collectAsStateWithLifecycle()?.value
 
     val checking = checkingRoot || checkingNetwork
     SubScreen(
@@ -231,6 +236,10 @@ fun AccessContent(
                 .padding(horizontal = if (inSetup) SETUP_PADDING else 16.dp, vertical = if (inSetup) SETUP_TOP_PADDING else 8.dp),
         ) {
             header()
+            if (inSettings && inputDenial != null) {
+                InputDenialNotice(inputDenial) { openDeveloperOptions(context) }
+                Spacer(Modifier.height(16.dp))
+            }
             if (inSetup) SetupGroupTitle(stringResource(R.string.ui_access_method_group))
             // In the guided setup the recommended way comes first and the three for people who already use those
             // tools stay folded away; in Settings all four are listed with clean leading dots.
@@ -338,6 +347,9 @@ fun AccessContent(
                 }
             }
             if (inSettings) {
+                if (method != AccessMethod.ROOT) {
+                    GroupFooter(stringResource(R.string.ui_access_input_hint))
+                }
                 GroupTitle(stringResource(R.string.ui_battery_group), Modifier.padding(top = 24.dp))
                 Card {
                     ListRow(
@@ -356,6 +368,46 @@ fun AccessContent(
                 if (!batteryUnrestricted) GroupFooter(stringResource(R.string.ui_battery_footer))
             }
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun InputDenialNotice(denial: InputDiagnostics.Denial, onOpenDeveloperOptions: () -> Unit) {
+    val timeText = remember(denial.atMs) {
+        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(denial.atMs))
+    }
+    val screenText = stringResource(
+        if (denial.screenInteractive) R.string.ui_access_input_screen_on else R.string.ui_access_input_screen_off,
+    )
+    Card {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(RemoteIcons.Warning, null, tint = StatusWarning, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(
+                    stringResource(R.string.ui_access_input_denied_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Ink.primary,
+                )
+                Text(
+                    stringResource(R.string.ui_access_input_denied_meta, timeText, screenText),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StatusWarning,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(
+                    stringResource(R.string.ui_access_input_denied_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ink.secondary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Box(Modifier.padding(top = 10.dp)) {
+                    PillButton(stringResource(R.string.ui_open_developer_options), onClick = onOpenDeveloperOptions)
+                }
+            }
         }
     }
 }

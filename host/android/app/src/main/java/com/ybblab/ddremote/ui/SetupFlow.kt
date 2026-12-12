@@ -346,10 +346,22 @@ fun ConnectionSetupScreen(app: RemoteApp, onBack: () -> Unit, onNext: () -> Unit
                     SetupConnection.TAILSCALE -> {
                         StepHeader(stringResource(R.string.ui_setup_tailscale_title), stringResource(R.string.ui_setup_tailscale_desc))
                         Card {
-                            if (running) SetupOption(stringResource(R.string.ui_tailnet_signed_in),
-                                stringResource(R.string.ui_tailnet_running_note), RemoteIcons.Globe)
-                            else TailnetSignInChoices(app.tailnet, tailnet)
+                            when {
+                                running -> SetupOption(
+                                    tailnetStatusText(tailnet, app.tailnet.enabled),
+                                    tailnet.accountSummary.ifEmpty { stringResource(R.string.ui_tailnet_running_note) },
+                                    RemoteIcons.Globe,
+                                )
+                                tailnet.status == TailnetState.Status.NEEDS_APPROVAL -> SetupOption(
+                                    stringResource(R.string.ui_tailnet_needs_approval),
+                                    stringResource(R.string.ui_tailnet_approval_note),
+                                    RemoteIcons.Globe,
+                                )
+                                else -> TailnetSignInChoices(app.tailnet, tailnet)
+                            }
                         }
+                        if (running && tailnet.tagged) SetupFooter(stringResource(R.string.ui_tailnet_tagged_note), warning = true)
+                        else if (running && !tailnet.online) SetupFooter(stringResource(R.string.ui_tailnet_reconnecting_note), warning = true)
                     }
                     SetupConnection.TAILCAT -> {
                         val status = when {
@@ -531,7 +543,12 @@ internal fun tailnetStatusText(state: TailnetState, enabled: Boolean): String = 
     TailnetState.Status.OFF -> stringResource(if (enabled) R.string.tailnet_starting else R.string.ui_tailnet_off)
     TailnetState.Status.STARTING -> stringResource(R.string.tailnet_starting)
     TailnetState.Status.NEEDS_LOGIN -> stringResource(R.string.ui_tailnet_needs_login)
-    TailnetState.Status.RUNNING -> stringResource(R.string.ui_tailnet_signed_in)
+    TailnetState.Status.NEEDS_APPROVAL -> stringResource(R.string.ui_tailnet_needs_approval)
+    TailnetState.Status.RUNNING -> when {
+        state.tagged -> stringResource(R.string.ui_tailnet_tagged)
+        !state.online -> stringResource(R.string.ui_tailnet_reconnecting)
+        else -> stringResource(R.string.ui_tailnet_signed_in)
+    }
     TailnetState.Status.ERROR -> stringResource(R.string.tailnet_error, state.message)
 }
 
@@ -561,10 +578,6 @@ fun ReadyScreen(onBack: () -> Unit, onOpenApps: () -> Unit, onDone: () -> Unit) 
                 val app = LocalContext.current.applicationContext as RemoteApp
                 SetupOption(stringResource(R.string.ui_apps_row), stringResource(R.string.ui_setup_apps_desc),
                     RemoteIcons.Apps, onClick = onOpenApps, status = appsScope(app))
-                SettingDivider()
-                val context = LocalContext.current
-                SetupOption(stringResource(R.string.ui_setup_keyboard_name), stringResource(R.string.ui_setup_keyboard_desc),
-                    RemoteIcons.MessageCheck, onClick = { com.ybblab.ddremote.RemoteInputMethod.openSettings(context) })
             }
             SetupGroupTitle(stringResource(R.string.ui_ready_on_other), Modifier.padding(top = 24.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

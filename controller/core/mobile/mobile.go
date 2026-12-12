@@ -82,9 +82,9 @@ func Stop() {
 	}
 }
 
-// SetNetwork gives the core the device's network interfaces and default route, where the system hides them from
-// native code (Android). interfaces is a JSON array of {name, index, mtu, up, loopback, addrs: ["ip/bits"]}.
-// Other platforms ignore it.
+// SetNetwork tells the core the device's network changed, where the system hides it from native code. Android
+// gives the interfaces too, which it hides as well: interfaces is a JSON array of {name, index, mtu, up, loopback,
+// addrs: ["ip/bits"]}. iOS gives only the interface it now uses. Other platforms ignore it.
 func SetNetwork(interfaces, defaultInterface string) {
 	if !setNetwork(interfaces, defaultInterface) {
 		return

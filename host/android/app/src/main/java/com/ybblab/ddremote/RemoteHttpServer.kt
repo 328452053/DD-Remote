@@ -35,6 +35,7 @@ import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
@@ -62,12 +63,18 @@ class RemoteHttpServer(
     private val engineNeedsAccess: () -> Boolean = { false },
     private val onActiveControllersChanged: (List<String>) -> Unit = {},
     private val onControllerConnected: () -> Unit = {},
+    private val onInputDenied: (operation: String, screenInteractive: Boolean) -> Unit = { _, _ -> },
+    private val onInputAccepted: () -> Unit = {},
     idleDisplayReleaseMs: Long = DEFAULT_IDLE_DISPLAY_RELEASE_MS,
     private val clockMs: () -> Long = SystemClock::elapsedRealtime,
 ) : AutoCloseable {
     private val displaySettings = DisplaySettings(context)
     private val displayLock = Any()
+    private val unlockAttemptLock = Any()
+    private val assetCache = ConcurrentHashMap<String, CachedAsset>()
     @Volatile private var appliedPackages: Set<String>? = null
+
+    private class CachedAsset(val raw: ByteArray, val gzip: ByteArray, val etag: String)
 
     private fun policyIsCurrent() = appliedPackages == appPolicy.allowedPackages()
 
@@ -142,7 +149,8 @@ class RemoteHttpServer(
             if (!session.canUseSession() || !session.wantsH264 || (homeShown && session.localHome)) return@forEach
             val link = session.rtc
             val direct = link?.ready == true && session.directVideo
-            val trial = SystemClock.elapsedRealtime() < session.probeVideoUntil
+            // During a probe the fallback is still sending every frame. A key frame is enough to try the direct path.
+            val trial = isKey && SystemClock.elapsedRealtime() < session.probeVideoUntil
             val rtcResult = if (link?.ready == true && (direct || trial)) link.sendVideo(streamId, ptsUs, isKey, data)
                 else OutboundQueue.Offer.DROPPED
             val result = if (direct) rtcResult else {
@@ -153,7 +161,9 @@ class RemoteHttpServer(
                     System.arraycopy(data, 0, it, 14, data.size)
                     wsPacket = it
                 }
-                session.offerH264(packet, isKey)
+                session.offerH264(packet, isKey).also {
+                    if (isKey && it != OutboundQueue.Offer.DROPPED) session.pictureShown = true
+                }
             }
             if (result == OutboundQueue.Offer.RESYNC || rtcResult == OutboundQueue.Offer.RESYNC) requestKeyFrame()
             if (result == OutboundQueue.Offer.RESYNC && quality.onCongestion()) applyQuality()
@@ -757,7 +767,13 @@ class RemoteHttpServer(
     }
 
     private data class Request(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray)
-    private data class Response(val status: Int, val mime: String, val bytes: ByteArray, val headers: Map<String, String> = emptyMap())
+    private data class Response(
+        val status: Int,
+        val mime: String,
+        val bytes: ByteArray,
+        val headers: Map<String, String> = emptyMap(),
+        val preAuthKeepAlive: Boolean = false,
+    )
 
     private fun handleTailcatPairing(socket: SSLSocket, id: String, peer: String) {
         val manager = accountless ?: return
@@ -792,12 +808,13 @@ class RemoteHttpServer(
 
     private fun handle(socket: SSLSocket, peerAddress: InetAddress, viaTailnet: Boolean, admission: ConnectionAdmission, lanEntry: LanListener?) {
         socket.use { client ->
-            client.soTimeout = 30_000
+            client.soTimeout = UNAUTH_KEEPALIVE_TIMEOUT_MS
             client.tcpNoDelay = true
             try {
                 client.startHandshake()
                 val input = BufferedInputStream(client.inputStream)
                 val output = BufferedOutputStream(client.outputStream)
+                var preAuthRequests = 0
                 while (running) {
                     val request = try {
                         readRequest(input)
@@ -818,7 +835,14 @@ class RemoteHttpServer(
                     } catch (_: Exception) {
                         json(503, JSONObject().put("error", "engine_unavailable"))
                     }
-                    val keepAlive = admission.accepted && !request.headers["connection"].equals("close", ignoreCase = true)
+                    val closeRequested = request.headers["connection"].equals("close", ignoreCase = true)
+                    val keepAlive = if (admission.accepted) {
+                        client.soTimeout = 30_000
+                        !closeRequested
+                    } else {
+                        preAuthRequests++
+                        response.preAuthKeepAlive && preAuthRequests < MAX_PREAUTH_KEEPALIVE_REQUESTS && !closeRequested
+                    }
                     writeResponse(output, response, keepAlive)
                     if (!keepAlive) break
                 }
@@ -895,9 +919,10 @@ class RemoteHttpServer(
         val session = synchronized(sessionLock) {
             if (!running || (lanEntry != null && lan.get() !== lanEntry)) return
             val live = wsSessions.filter { it.acceptsTraffic }
+            val now = SystemClock.elapsedRealtime()
             val resuming = live.firstOrNull {
                 it.matches(token, grant, viaTailnet, lanEntry) &&
-                    (it.id == resume && it.rtc?.ready == true || it.isHttpOnly())
+                    (it.id == resume && it.canResume(now) || it.isHttpOnly())
             }
             if (resuming != null) {
                 if (resuming.isHttpOnly()) resuming.wantsH264 = auth.optString("video") == "h264"
@@ -905,7 +930,7 @@ class RemoteHttpServer(
                 reused = true
                 resuming
             } else {
-                val other = live.firstOrNull { it.deviceId != device.id }
+                val other = live.firstOrNull { it.deviceId != device.id && it.hasLiveConnection(now) }
                 if (other != null && !auth.optBoolean("takeover")) {
                     refusedBy = other.deviceName
                     null
@@ -925,6 +950,7 @@ class RemoteHttpServer(
             control.closeWithCode(CLOSE_IN_USE, closeReason("in_use", requireNotNull(refusedBy)))
             return
         }
+        var reconnecting = true
         try {
             replacedControl?.close()
             if (replaced.isNotEmpty()) handOver(replaced, closeReason("taken_over", device.name))
@@ -954,7 +980,11 @@ class RemoteHttpServer(
                 if (control.closed) break
                 if (!session.ownsControl(control) || !session.acceptsTraffic) continue
                 when (frame.opcode) {
-                    WS_OP_CLOSE -> break
+                    WS_OP_CLOSE -> {
+                        reconnecting = frame.payload.size >= 2 &&
+                            (ByteBuffer.wrap(frame.payload).short.toInt() and 0xFFFF) == CLOSE_RECONNECTING
+                        break
+                    }
                     WS_OP_PING -> control.enqueuePong(frame.payload)
                     WS_OP_TEXT -> {
                         if (!trust.accepts(token)) {
@@ -974,7 +1004,7 @@ class RemoteHttpServer(
             // Disconnected or malformed frame.
         } finally {
             control.close()
-            if (session.closed || session.detachControl(control)) {
+            if (session.closed || session.detachControl(control, reconnecting)) {
                 syncStreamConfig(null)
                 notifyActiveControllers()
                 if (wsSessions.isEmpty()) idleTracker.markIdle(clockMs())
@@ -1078,7 +1108,8 @@ class RemoteHttpServer(
                 },
                 onReadyChanged = { ready ->
                     if (session.rtcAttempt === attempt) {
-                        if (!ready) session.setVideoRoute("ws")
+                        // The frame sender already uses the WebSocket while ICE is down. Keep the direct
+                        // selection during a brief interruption, until the viewer asks to change it.
                         signal(JSONObject().put("type", "rtc_state").put("ready", ready))
                         if (session.wantsH264) requestKeyFrame()
                         notifyActiveControllers()
@@ -1223,7 +1254,11 @@ class RemoteHttpServer(
                 if (routeChanged) notifyActiveControllers()
                 runCatching { workers.execute { syncStreamConfig(session) } }
             }
-            "keyframe" -> requestKeyFrame()
+            "keyframe" -> {
+                // A home link can drop video packets before the sender's queue backs up.
+                if (session.directVideo && msg.optBoolean("loss") && quality.onCongestion()) applyQuality()
+                requestKeyFrame()
+            }
             "display" -> runCatching { workers.execute { applyDisplay(session, msg) } }
             "wallpaper" -> {
                 val id = msg.optString("id")
@@ -1263,7 +1298,7 @@ class RemoteHttpServer(
                 val capChanged = quality.setCap(msg.optInt("maxFps", 60))
                 if (presetChanged || capChanged || bitrateChanged) applyQuality()
             }
-            "touch", "tap", "swipe", "scroll", "text", "key", "keyev" -> session.submitInput(type, msg)
+            "touch", "tap", "swipe", "scroll", "text", "compose", "key", "keyev" -> session.submitInput(type, msg)
             "status", "launch" -> {
                 runCatching {
                     workers.execute {
@@ -1297,9 +1332,41 @@ class RemoteHttpServer(
         } catch (_: Exception) {
             JSONObject().put("ok", false).put("error", "engine_unavailable")
         }
+        observeInputResult(command, reply)
         if (!reply.optBoolean("ok", true)) {
             session.enqueueText(reply.put("type", "ack").put("op", type).toString())
         }
+    }
+
+    private val lastInputFailureLog = AtomicLong(-1_000L)
+
+    private fun observeInputResult(command: JSONObject, reply: JSONObject) {
+        if (reply.optBoolean("ok")) {
+            if (InputDiagnostics.confirmsInjection(command)) onInputAccepted()
+            return
+        }
+        val error = reply.optString("error")
+        if (error.startsWith("INPUT_INJECTION_DENIED:")) {
+            val operation = command.optString("op")
+            val interactive = runCatching {
+                context.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true
+            }.getOrDefault(false)
+            Log.w("DDRemote", "Android denied remote input (op=$operation, screenInteractive=$interactive)")
+            onInputDenied(operation, interactive)
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val last = lastInputFailureLog.get()
+        if (now - last < 1_000 || !lastInputFailureLog.compareAndSet(last, now)) return
+        val reason = when (error) {
+            "app_not_allowed", "engine_unavailable", "text_commit_failed" -> error
+            "virtual display is not interactive", "virtual display unavailable" -> "display_unavailable"
+            "touch injection refused", "key injection refused", "scroll injection refused",
+            "injectInputEvent returned false" -> "injection_refused"
+            else -> "engine_rejected"
+        }
+        // Record the failure category without logging input text, coordinates, window names or credentials.
+        Log.w("DDRemote", "Remote input failed (op=${command.optString("op")}, reason=$reason)")
     }
 
     private fun executeAsyncWsCommand(type: String, msg: JSONObject): JSONObject? = when (type) {
@@ -1432,6 +1499,8 @@ class RemoteHttpServer(
         }
         wsSessions.add(session)
         foreground = null
+        // A controller is here: its text reaches the phone through the DD-Remote keyboard.
+        runCatching { workers.execute { runCatching { bridge.call("select_keyboard") } } }
     }
 
     private fun readRequest(input: BufferedInputStream): Request {
@@ -1554,12 +1623,12 @@ class RemoteHttpServer(
             return Response(204, "text/plain", ByteArray(0))
         }
         if (request.method == "GET") when (request.path) {
-            "/" -> return asset("index.html", "text/html; charset=utf-8")
-            "/app.js" -> return asset("app.js", "text/javascript; charset=utf-8")
-            "/style.css" -> return asset("style.css", "text/css; charset=utf-8")
-            "/audio-worklet.js" -> return asset("audio-worklet.js", "text/javascript; charset=utf-8")
-            "/ui.css" -> return asset("ui.css", "text/css; charset=utf-8")
-            "/logo.svg" -> return asset("logo.svg", "image/svg+xml")
+            "/" -> return asset("index.html", "text/html; charset=utf-8", request)
+            "/app.js" -> return asset("app.js", "text/javascript; charset=utf-8", request)
+            "/style.css" -> return asset("style.css", "text/css; charset=utf-8", request)
+            "/audio-worklet.js" -> return asset("audio-worklet.js", "text/javascript; charset=utf-8", request)
+            "/ui.css" -> return asset("ui.css", "text/css; charset=utf-8", request)
+            "/logo.svg" -> return asset("logo.svg", "image/svg+xml", request)
         }
         if (request.path == "/api/pair" && request.method == "POST") {
             if (!lock.isSet.value) return json(503, JSONObject().put("error", "password_unavailable"))
@@ -1628,8 +1697,14 @@ class RemoteHttpServer(
             val status = lock.status(device.id)
             return json(200, JSONObject().put("required", true).put("numeric", status.numeric)
                 .put("triesLeft", status.triesLeft).put("retryAfterMs", status.retryAfterMs))
+                .copy(preAuthKeepAlive = true)
         }
-        if (request.path == "/api/unlock" && request.method == "POST") return unlock(device, bodyJson(request).optString("password"))
+        if (request.path == "/api/unlock" && request.method == "POST") {
+            // The paired token checked out. Checking the password takes seconds on slow phones and may wait behind
+            // another attempt, so the handshake deadline must not close the connection before the answer.
+            admission.release()
+            return unlock(device, bodyJson(request).optString("password"))
+        }
         val unlockGrant = request.headers["x-dd-unlock"]
         val backgroundPoll = request.method == "GET" && (request.path == "/api/status" || request.path == "/api/frame")
         val lockOk = if (backgroundPoll) lock.isActive(device.id, unlockGrant) else lock.allows(device.id, unlockGrant)
@@ -1642,6 +1717,7 @@ class RemoteHttpServer(
                 if (!running || (lanEntry != null && lan.get() !== lanEntry)) return sessionUnavailable()
                 val holder = wsSessions.firstOrNull { it.acceptsTraffic }
                 if (holder != null && !holder.matches(token, grant, viaTailnet, lanEntry)) {
+                    if (holder.deviceId == device.id) return sessionUnavailable()
                     return json(409, JSONObject().put("error", "in_use").put("by", holder.deviceName))
                 }
                 if (holder == null && wsSessions.any { it.deviceId == device.id }) return sessionUnavailable()
@@ -1889,18 +1965,52 @@ class RemoteHttpServer(
 
     private fun engine(command: JSONObject, device: PairingRegistry.TrustedDevice? = null, component: String = ""): Response {
         val result = bridge.call(command).json
+        val op = command.optString("op")
+        if (op in setOf("touch", "tap", "swipe", "scroll", "text", "compose", "key", "keyev")) {
+            observeInputResult(command, result)
+        }
         filterEngineStatus(result)
         if (result.optBoolean("leakedToDefaultDisplay")) recordScreenLeak(device, component)
         return json(if (result.optBoolean("ok")) 200 else 409, result)
     }
 
-    private fun asset(name: String, mime: String): Response =
-        Response(200, mime, context.assets.open("controller/$name").use { it.readBytes() })
+    private fun loadAsset(name: String): CachedAsset = assetCache.computeIfAbsent(name) {
+        val raw = context.assets.open("controller/$name").use { it.readBytes() }
+        val gzipped = java.io.ByteArrayOutputStream().use { out ->
+            java.util.zip.GZIPOutputStream(out).use { it.write(raw) }
+            out.toByteArray()
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw)
+        val etag = "\"" + digest.take(16).joinToString("") { "%02x".format(it) } + "\""
+        CachedAsset(raw, gzipped, etag)
+    }
+
+    private fun asset(name: String, mime: String, request: Request): Response {
+        val cached = loadAsset(name)
+        val baseHeaders = mapOf(
+            "ETag" to cached.etag,
+            "Cache-Control" to "private, no-cache",
+            "Vary" to "Accept-Encoding",
+        )
+        val ifNoneMatch = request.headers["if-none-match"]
+        if (ifNoneMatch != null && ifNoneMatch.split(',').any { it.trim().removePrefix("W/") == cached.etag }) {
+            return Response(304, mime, ByteArray(0), baseHeaders, preAuthKeepAlive = true)
+        }
+        val acceptsGzip = request.headers["accept-encoding"]
+            ?.split(',')
+            ?.any { it.substringBefore(';').trim().equals("gzip", ignoreCase = true) } == true
+        return if (acceptsGzip && cached.gzip.size < cached.raw.size) {
+            Response(200, mime, cached.gzip, baseHeaders + ("Content-Encoding" to "gzip"), preAuthKeepAlive = true)
+        } else {
+            Response(200, mime, cached.raw, baseHeaders, preAuthKeepAlive = true)
+        }
+    }
 
     /** One password try. Wrong tries are logged and shown on the phone; the last one removes the device. */
     private fun unlock(device: PairingRegistry.TrustedDevice, password: String): Response {
         val who = ConnectionLog.device(device)
-        val outcome = synchronized(lock) {
+        // Serialize unlock + revocation without holding AccessLock's monitor during 600k PBKDF2, so lock.status/set/forget never stall.
+        val outcome = synchronized(unlockAttemptLock) {
             // A queued request may have authenticated before the previous attempt revoked this device.
             if (trust.device(device.id) == null) return json(401, JSONObject().put("error", "not_authorized"))
             lock.unlock(device.id, password).also { if (it == AccessLock.Unlock.Removed) trust.revokeDevice(device.id) }
@@ -1933,6 +2043,7 @@ class RemoteHttpServer(
         val reason = when (response.status) {
             200 -> "OK"
             204 -> "No Content"
+            304 -> "Not Modified"
             400 -> "Bad Request"
             401 -> "Unauthorized"
             403 -> "Forbidden"
@@ -1943,17 +2054,18 @@ class RemoteHttpServer(
         }
         val headers = linkedMapOf(
             "Content-Type" to response.mime,
-            "Content-Length" to response.bytes.size.toString(),
             "Cache-Control" to "no-store",
             "Connection" to if (keepAlive) "keep-alive" else "close",
             "X-Content-Type-Options" to "nosniff",
             "Referrer-Policy" to "no-referrer",
             "Content-Security-Policy" to "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors http://127.0.0.1:* http://localhost:*; form-action 'none'",
-        ) + response.headers
+        ).apply {
+            if (response.status != 304) put("Content-Length", response.bytes.size.toString())
+        } + response.headers
         out.write("HTTP/1.1 ${response.status} $reason\r\n".toByteArray(StandardCharsets.US_ASCII))
         headers.forEach { (name, value) -> out.write("$name: $value\r\n".toByteArray(StandardCharsets.US_ASCII)) }
         out.write("\r\n".toByteArray(StandardCharsets.US_ASCII))
-        out.write(response.bytes)
+        if (response.status != 304 && response.bytes.isNotEmpty()) out.write(response.bytes)
         out.flush()
     }
 
@@ -2091,6 +2203,13 @@ class RemoteHttpServer(
 
         private fun hasRecentHttpActivity(now: Long) = lastHttpActivity?.let { now - it < HTTP_SESSION_IDLE_MS } == true
 
+        private fun hasRecentDirectActivity(now: Long) =
+            rtc?.ready == true && now - maxOf(detachedAt, lastDirectActivity) < SESSION_RECONNECT_MS
+
+        fun hasLiveConnection(now: Long) = control != null || hasRecentHttpActivity(now) || hasRecentDirectActivity(now)
+
+        fun canResume(now: Long) = hasLiveConnection(now) || detachedAt != 0L && now - detachedAt < SESSION_RECONNECT_MS
+
         fun ownsControl(connection: WsConnection) = control === connection
 
         fun authReply(): String = JSONObject().put("type", "auth_ok")
@@ -2099,11 +2218,11 @@ class RemoteHttpServer(
             .apply { if (engineRecovering.get() && runCatching(engineNeedsAccess).getOrDefault(false)) put("engineReason", "access") }
             .put("iceServers", JSONArray(iceServers)).toString()
 
-        fun detachControl(connection: WsConnection): Boolean {
+        fun detachControl(connection: WsConnection, reconnecting: Boolean): Boolean {
             val detached = synchronized(sessionLock) {
                 if (control !== connection) return false
                 control = null
-                if (acceptsTraffic && rtc?.ready == true) {
+                if (acceptsTraffic && (reconnecting || rtc?.ready == true)) {
                     detachedAt = SystemClock.elapsedRealtime()
                     return false
                 }
@@ -2116,8 +2235,7 @@ class RemoteHttpServer(
         fun expireIfIdle(): Boolean {
             val detached = synchronized(sessionLock) {
                 val now = SystemClock.elapsedRealtime()
-                if (control != null || hasRecentHttpActivity(now) ||
-                    rtc?.ready == true && now - maxOf(detachedAt, lastDirectActivity) < 20_000) return false
+                if (canResume(now)) return false
                 detachResources()
             } ?: return false
             closeResources(detached)
@@ -2153,13 +2271,35 @@ class RemoteHttpServer(
             notifyActiveControllers()
         }
 
+        /** Whether this viewer has a picture of the screen; until then it gets the latest frame as one. */
+        @Volatile var pictureShown = false
+
         fun attachVideo(connection: WsConnection): Boolean {
             val previous = synchronized(sessionLock) {
                 if (!running || !acceptsTraffic) return false
                 fallbackVideo.getAndSet(connection)
             }
             previous?.close()
+            if (wantsH264 && !pictureShown) sendLatestPicture(connection)
             return true
+        }
+
+        /** The video encoder can take half a second to start: show what the screen looks like meanwhile. */
+        private fun sendLatestPicture(connection: WsConnection) {
+            runCatching {
+                workers.execute {
+                    if (pictureShown || fallbackVideo.get() !== connection || !canUseSession()) return@execute
+                    val frame = runCatching { bridge.call(JSONObject().put("op", "frame").put("captured", true)) }.getOrNull() ?: return@execute
+                    val jpeg = frame.payload
+                    if (jpeg == null || !frame.json.optBoolean("ok") || !policyIsCurrent() ||
+                        pictureShown || fallbackVideo.get() !== connection || !canUseSession()) return@execute
+                    val packet = ByteArray(9 + jpeg.size)
+                    packet[0] = 0x01
+                    ByteBuffer.wrap(packet, 1, 8).putLong(frame.json.optLong("frameAt"))
+                    System.arraycopy(jpeg, 0, packet, 9, jpeg.size)
+                    connection.outbound.offerJpeg(packet)
+                }
+            }
         }
 
         fun detachVideo(connection: WsConnection) {
@@ -2231,7 +2371,13 @@ class RemoteHttpServer(
             control = null
             rtcAttempt = null
             if (wsSessions.remove(this)) {
-                if (wsSessions.isEmpty()) quality.reset()
+                if (wsSessions.isEmpty()) {
+                    quality.reset()
+                    // The owner gets their own keyboard back as soon as no controller types on the phone.
+                    sessionEvents.execute {
+                        if (wsSessions.isEmpty()) runCatching { bridge.call("release_keyboard") }
+                    }
+                }
                 val durationMs = (System.currentTimeMillis() - connectedAtMs).coerceAtLeast(0L)
                 sessionEvents.execute {
                     val apps = synchronized(appsUsed) { appsUsed.toList() }
@@ -2364,11 +2510,13 @@ class RemoteHttpServer(
         const val CLOSE_IN_USE = 4005
         /** Another controller took over the phone; this one does not reconnect by itself. */
         const val CLOSE_TAKEN_OVER = 4006
+        private const val CLOSE_RECONNECTING = 4010
         /** Screen access and shared session state must belong to the controller shown to the phone owner. */
         private val ACCOUNTLESS_KEY = Regex("nodekey:[0-9a-f]{64}")
         private val SESSION_REQUIRED = setOf("/api/frame", "/api/tasks", "/api/launch", "/api/tap", "/api/touch",
             "/api/swipe", "/api/key", "/api/text", "/api/wallpaper")
         private const val HTTP_SESSION_IDLE_MS = 6_000L
+        private const val SESSION_RECONNECT_MS = 20_000L
 
         /** A close reason carrying a device name after `|`, cut to fit the WebSocket's 123-byte limit. */
         internal fun closeReason(kind: String, name: String): String {
@@ -2395,10 +2543,12 @@ class RemoteHttpServer(
         private const val BRIDGE_AUTH_TIMEOUT_MS = 500
         private const val MAX_PENDING_HANDSHAKES = 16
         private const val HANDSHAKE_TIMEOUT_SECONDS = 10L
+        private const val UNAUTH_KEEPALIVE_TIMEOUT_MS = 4_000
+        private const val MAX_PREAUTH_KEEPALIVE_REQUESTS = 16
         private const val VIDEO_IDLE_TIMEOUT_MS = 30_000
         private const val LOCK_TOUCH_INTERVAL_MS = 30_000L
         private val USER_ACTIVITY_WS_TYPES = setOf(
-            "touch", "tap", "swipe", "scroll", "text", "key", "keyev", "launch", "display", "wallpaper", "wallpaper_remove",
+            "touch", "tap", "swipe", "scroll", "text", "compose", "key", "keyev", "launch", "display", "wallpaper", "wallpaper_remove",
             "audio",
         )
         private const val AUTH_FAIL_LOG_INTERVAL_MS = 10_000L

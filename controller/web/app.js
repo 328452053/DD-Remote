@@ -55,7 +55,9 @@
       textFailed: '文字未能输入 Android 设备，请重试。',
       inputFailed: 'Android 设备未能执行这次操作，请重试。',
       inputScreenUnavailable: '虚拟屏幕暂时无法操作。请稍等片刻再试。',
-      inputDenied: 'Android 系统拒绝了远程操作。请在被控端检查 DD远程 的系统授权。',
+      inputAppUnavailable: '当前应用还不能接收远程输入。请等应用打开，或在 Android 设备上检查允许远控的应用。',
+      inputIgnored: '虚拟屏幕没有接收这次输入。请等画面更新后再试。',
+      inputDenied: 'Android 系统拒绝了远程输入。请在被控端「开发者选项」开启允许模拟输入的开关（如「USB 调试（安全设置）」「禁止权限监控」或「USB 模拟点击」），再重启无线调试或 Shizuku，或到 DD远程 › 授权方式查看详情。',
       linkPicture: '已连接 Android 设备，正在恢复画面', linkPictureHelp: '设备仍在线，DD远程 会继续尝试接收画面。',
       linkFailed: '连不上这台 Android 设备', linkFailedWhy: '请确认 Android 设备已联网、首页的远程控制已开启。DD远程 会继续在后台重试。',
       linkAttempt: n => n > 1 ? `第 ${n} 次尝试` : '',
@@ -147,7 +149,9 @@
       textFailed: 'The text could not be entered on the Android device. Try again.',
       inputFailed: 'The Android device could not complete that action. Try again.',
       inputScreenUnavailable: 'The virtual screen is temporarily unavailable for input. Try again in a moment.',
-      inputDenied: 'Android blocked remote input. Check the system authorization for DD-Remote on the Android device.',
+      inputAppUnavailable: 'The current app cannot receive remote input yet. Wait for it to open or check the list of allowed apps on the Android device.',
+      inputIgnored: 'The virtual screen did not accept this input. Wait for the picture to update and try again.',
+      inputDenied: 'Android blocked remote input. In Developer options on the Android device, enable the simulated input / security debugging toggle (or disable permission monitoring), then restart Wireless debugging or Shizuku, or check DD-Remote › Authorization.',
       linkPicture: 'Android device connected, recovering the picture', linkPictureHelp: 'The device is online. DD-Remote will keep trying to receive the picture.',
       linkFailed: "Can't reach this Android device", linkFailedWhy: 'Check that the Android device is online and Remote is turned on in its Home screen. DD-Remote keeps trying in the background.',
       linkAttempt: n => n > 1 ? `Attempt ${n}` : '',
@@ -394,7 +398,6 @@
     if (changed) {
       displayW = w; displayH = h;
       screenSizeSet = true;
-      screen.style.setProperty('--screen-ar', `${w}/${h}`);
       screen.style.setProperty('--ar', String(w / h));
     }
     const bar = navbar.offsetHeight || parseInt(getComputedStyle(document.documentElement).getPropertyValue('--bar'), 10) || 52;
@@ -568,7 +571,7 @@
   function decoderFailed(source, transport) {
     if (decoders.get(transport) !== source) return;
     dropDecoder(transport);
-    if (transport === 'rtc') retryRtc(rtc, 'could not decode the direct stream');
+    if (transport === 'rtc') fallBackDirectVideo(rtc);
     else if (!hasRenderedFrame || videoTransport === 'ws') fallbackToJpeg();
   }
 
@@ -605,6 +608,7 @@
   function fallbackToJpeg(temporary = false) {
     temporaryJpeg = temporary;
     preferH264 = false;
+    fallBackDirectVideo(rtc);
     frameRecoverySince = 0;
     setVideoTransport(null);
     resetDecoder();
@@ -667,9 +671,8 @@
       drawPicture(videoFrame, videoFrame.displayWidth, videoFrame.displayHeight);
       lastPaintedPts = videoFrame.timestamp;
       directFrameProbeAt = 0;
-      if (transport === 'rtc' && !rtcVideoCommitted) {
+      if (transport === 'rtc' && !rtcVideoCommitted && out.send(JSON.stringify({ type: 'video_route', route: 'rtc' }))) {
         rtcVideoCommitted = true;
-        out.send(JSON.stringify({ type: 'video_route', route: 'rtc' }));
         dropDecoder('ws');
         updateQuality();
       }
@@ -1021,7 +1024,7 @@
     resetDecoder();
   }
 
-  function closeSignaling() {
+  function closeSignaling(resuming = false) {
     clearTimeout(connectTimer);
     clearHandoverProbe();
     if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
@@ -1032,7 +1035,7 @@
       const target = ws;
       ws = null;
       wsAuthed = false;
-      try { target.close(); } catch (_) {}
+      try { target.close(resuming ? 4010 : 1000); } catch (_) {}
     }
   }
 
@@ -1055,12 +1058,14 @@
       throw Error('unauthorized');
     }
     if (!response.ok) {
-      let detail = '';
-      try { detail = (await response.json()).error || ''; } catch (_) {}
+      let failure = {};
+      try { failure = await response.json() || {}; } catch (_) {}
+      const detail = failure.error || '';
       if (response.status === 403 && detail === 'locked' && currentAuth()) showLock();
       const error = Error(detail || words.operationFailed);
       error.status = response.status;
       error.code = detail;
+      error.by = typeof failure.by === 'string' ? failure.by.slice(0, 100) : '';
       throw error;
     }
     return response;
@@ -1149,10 +1154,9 @@
 
   function sendWsOrRest(wsPayload, restPath, restBody) {
     if (engineRecovering) return;
-    if (inputChannel()) {
-      out.send(JSON.stringify(wsPayload));
-      return;
-    }
+    const message = JSON.stringify(wsPayload);
+    const channel = inputChannel();
+    if (out.send(message, channel) || (channel && channel !== ws && live() && out.send(message, ws))) return;
     action(restPath, restBody);
   }
 
@@ -1168,8 +1172,12 @@
       if (e.code === 'engine_unavailable') {
         if (!live()) showEngineRecovery();
         else if (!engineRecovering) $('error').textContent = words.engineUnavailable;
+      } else if (e.code === 'in_use' && !live() && !canResumeDirect()) {
+        endedByPhone('in_use', e.by);
       } else if (e.status === 409 && inputActions.has(path)) {
         showInputFailure(path, e.code);
+      } else if (inputActions.has(path) && (e.status === 502 || e instanceof TypeError)) {
+        showNote(words.sessionLost);
       } else {
         $('error').textContent = e.message === 'unauthorized' ? '' : (e.message || words.operationFailed);
       }
@@ -1189,6 +1197,11 @@
   function showInputFailure(op, error) {
     if (error === 'virtual display is not interactive' || error === 'virtual display unavailable') {
       showNote(words.inputScreenUnavailable);
+    } else if (error === 'app_not_allowed') {
+      showNote(words.inputAppUnavailable);
+    } else if (error === 'touch injection refused' || error === 'key injection refused' ||
+        error === 'scroll injection refused' || error === 'injectInputEvent returned false') {
+      showNote(words.inputIgnored);
     } else if (typeof error === 'string' && error.startsWith('INPUT_INJECTION_DENIED:')) {
       showNote(words.inputDenied);
     } else {
@@ -1201,6 +1214,7 @@
   // The data channel gives a lost packet a short chance to recover and drops it past its deadline.
   const RTC_SIGNAL_TIMEOUT_MS = 12000, RTC_ICE_TIMEOUT_MS = 30000, RTC_RETRY_MS = 1800;
   const RTC_CONTROL_TIMEOUT_MS = 4000, RTC_CONTROL_BUFFER_LIMIT = 32 * 1024;
+  const RTC_DISCONNECT_GRACE_MS = 750, RTC_PATH_PROBE_MS = 1200;
   let lastRtcAt = 0;
   let rtc = null, rtcId = 0, rtcRetry = 0;
   const frames = new Map(); // frameId -> chunks
@@ -1209,7 +1223,7 @@
   function rtcControl() {
     // Inbound video can be healthy even when control packets no longer reach the phone.
     const channel = rtc?.ctl;
-    if (rtc?.ready && channel?.readyState === 'open' && rtc.controlPongAt &&
+    if (rtc?.ready && !rtc.disconnectGrace && channel?.readyState === 'open' && rtc.controlPongAt &&
         performance.now() - rtc.controlPongAt <= RTC_CONTROL_TIMEOUT_MS &&
         channel.bufferedAmount < RTC_CONTROL_BUFFER_LIMIT) return channel;
     return null;
@@ -1244,14 +1258,14 @@
     }
   }
 
-  function requestKeyFrame(transport = videoTransport) {
+  function requestKeyFrame(transport = videoTransport, loss = false) {
     const source = decoders.get(transport);
     if (source) source.waitingForKey = true;
     const now = performance.now();
     if (!frameRecoverySince && (!videoTransport || transport === videoTransport)) frameRecoverySince = now;
     if (!inputChannel() || now - lastKeyRequestAt < 650) return;
     lastKeyRequestAt = now;
-    out.send(JSON.stringify({ type: 'keyframe' }));
+    out.send(JSON.stringify({ type: 'keyframe', loss: loss || undefined }));
   }
 
   function onRtcVideo(buffer) {
@@ -1274,7 +1288,7 @@
     for (const k of frames.keys()) if (k <= id) frames.delete(k);
     const gap = lastFrameId >= 0 && id !== lastFrameId + 1;
     lastFrameId = id;
-    if (gap && !key) { requestKeyFrame('rtc'); return; }
+    if (gap && !key) { requestKeyFrame('rtc', rtcVideoCommitted); return; }
     const data = new Uint8Array(f.parts.reduce((size, part) => size + part.length, 0));
     let at = 0;
     for (const part of f.parts) { data.set(part, at); at += part.length; }
@@ -1289,8 +1303,10 @@
     rtcVideoCommitted = false;
     directFrameProbeAt = 0;
     clearTimeout(attempt?.timeout);
+    clearTimeout(attempt?.disconnectGrace);
     clearTimeout(attempt?.disconnectedTimer);
     clearTimeout(attempt?.restartTimer);
+    clearTimeout(attempt?.pathTimer);
     attempt?.pc?.close();
     frames.clear();
     lastFrameId = -1;
@@ -1298,7 +1314,19 @@
   }
 
   function sendRtcSignal(attempt, type, fields = {}) {
-    if (ws === attempt.socket && live()) ws.send(JSON.stringify({ type, rtcId: attempt.id, ...fields }));
+    if (ws !== attempt.socket || !live()) return false;
+    try { ws.send(JSON.stringify({ type, rtcId: attempt.id, ...fields })); return true; } catch (_) { return false; }
+  }
+
+  function flushLocalIce(attempt) {
+    for (const ice of attempt.localIce) sendRtcSignal(attempt, 'rtc_ice', ice);
+    attempt.localIce.length = 0;
+  }
+
+  function applyQueuedIce(attempt) {
+    attempt.remoteSet = true;
+    for (const ice of attempt.remoteIce) addRemoteIce(attempt, ice);
+    attempt.remoteIce.length = 0;
   }
 
   // Which way the data channels go: both ends on host addresses in private ranges is the local network,
@@ -1334,14 +1362,31 @@
   // A phone that does not answer it within a few seconds gets a fresh connection as before.
   const RTC_RESTART_TIMEOUT_MS = 5000;
   async function restartRtcIce(attempt) {
-    if (rtc !== attempt || attempt.restarting || attempt.noRestart || !attempt.remoteSet || !attempt.pc) return false;
+    if (rtc !== attempt || attempt.restarting || !attempt.remoteSet || !attempt.pc) return false;
+    if (!live() || ws !== attempt.socket) {
+      attempt.restartAfterReconnect = true;
+      return false;
+    }
     attempt.restarting = true;
+    attempt.restartAfterReconnect = false;
+    // Trickle candidates belong to the new descriptions even if gathering starts during setLocalDescription.
+    attempt.offerSent = false;
+    attempt.remoteSet = false;
     try {
       const offer = await attempt.pc.createOffer({ iceRestart: true });
       if (rtc !== attempt) return false;
       await attempt.pc.setLocalDescription(offer);
       if (rtc !== attempt) return false;
-      sendRtcSignal(attempt, 'rtc_restart', { sdp: offer.sdp });
+      if (!sendRtcSignal(attempt, 'rtc_restart', { sdp: offer.sdp })) {
+        await rollbackRtcRestart(attempt);
+        if (rtc === attempt) {
+          attempt.restartAfterReconnect = true;
+          if (live()) restartRtcIce(attempt);
+        }
+        return false;
+      }
+      attempt.offerSent = true;
+      flushLocalIce(attempt);
       clearTimeout(attempt.restartTimer);
       attempt.restartTimer = setTimeout(() => restartUnanswered(attempt), RTC_RESTART_TIMEOUT_MS);
       return true;
@@ -1351,18 +1396,29 @@
       return false;
     }
   }
+
+  async function rollbackRtcRestart(attempt) {
+    await attempt.pc.setLocalDescription({ type: 'rollback' });
+    if (rtc !== attempt) return;
+    attempt.localIce.length = 0;
+    attempt.remoteIce.length = 0;
+    attempt.offerSent = attempt.remoteSet = true;
+    attempt.restarting = false;
+  }
   async function restartUnanswered(attempt) {
     if (rtc !== attempt || !attempt.restarting) return;
-    attempt.restarting = false;
-    attempt.noRestart = true;
     if (!attempt.ready) { retryRtc(attempt, 'ICE restart unanswered', 300); return; }
-    try { await attempt.pc.setLocalDescription({ type: 'rollback' }); } catch (_) { retryRtc(attempt, 'ICE restart rollback failed', 300); }
+    try { await rollbackRtcRestart(attempt); } catch (_) { retryRtc(attempt, 'ICE restart rollback failed', 300); }
   }
   async function applyRestartAnswer(attempt, sdp) {
     clearTimeout(attempt.restartTimer);
     try {
       await attempt.pc.setRemoteDescription({ type: 'answer', sdp });
-      if (rtc === attempt) attempt.restarting = false;
+      if (rtc === attempt) {
+        applyQueuedIce(attempt);
+        attempt.restarting = false;
+        attempt.restartAfterReconnect = false;
+      }
     } catch (error) {
       retryRtc(attempt, error.name, 300);
     }
@@ -1390,40 +1446,43 @@
     rtcRetry = setTimeout(() => { if (ws === socket) beginRtc(); }, delay);
   }
 
+  function refreshRtcReady(attempt) {
+    if (rtc !== attempt || !attempt.authed || attempt.hostReady === false || attempt.video.readyState !== 'open' ||
+        !['connected', 'completed'].includes(attempt.pc.iceConnectionState)) return;
+    clearTimeout(attempt.disconnectGrace);
+    attempt.disconnectGrace = null;
+    clearTimeout(attempt.disconnectedTimer);
+    attempt.disconnectedTimer = null;
+    if (attempt.ready) return;
+    attempt.ready = true;
+    lastRtcAt = performance.now();
+    clearTimeout(attempt.timeout);
+    if (temporaryJpeg) {
+      preferH264 = true;
+      temporaryJpeg = false;
+      if (live()) out.send(JSON.stringify({ type: 'video', mode: 'h264' }), ws);
+    }
+    out.send(JSON.stringify({ type: 'ping', t: performance.now() }), attempt.ctl);
+    updateQuality();
+    detectRtcPath(attempt);
+  }
+
   async function startRtc(attempt) {
     try {
       const pc = new RTCPeerConnection({ iceServers });
       attempt.pc = pc;
       const ctl = attempt.ctl = pc.createDataChannel('ctl');
-      const video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
+      const video = attempt.video = pc.createDataChannel('video', { ordered: false, maxPacketLifeTime: 220 });
       const audioChannel = pc.createDataChannel('audio', { ordered: false, maxPacketLifeTime: 80 });
       audioChannel.binaryType = 'arraybuffer';
       audioChannel.onmessage = e => { if (rtc === attempt && e.data instanceof ArrayBuffer) handleAudioPacket(e.data); };
-      const refreshReady = () => {
-        if (rtc !== attempt || attempt.ready || !attempt.authed || video.readyState !== 'open' ||
-            !['connected', 'completed'].includes(pc.iceConnectionState)) return;
-        attempt.ready = true;
-        attempt.readyAt = lastRtcAt = performance.now();
-        attempt.controlSamples = 0;
-        clearTimeout(attempt.timeout);
-        clearTimeout(attempt.disconnectedTimer);
-        attempt.disconnectedTimer = null;
-        if (temporaryJpeg) {
-          preferH264 = true;
-          temporaryJpeg = false;
-          if (live()) ws.send(JSON.stringify({ type: 'video', mode: 'h264' }));
-        }
-        if (ctl.readyState === 'open') ctl.send(JSON.stringify({ type: 'ping', t: performance.now() }));
-        updateQuality();
-        detectRtcPath(attempt);
-      };
       const onChannelLoss = () => retryRtc(attempt, 'data channel closed');
       ctl.onclose = ctl.onerror = video.onclose = video.onerror = onChannelLoss;
       video.binaryType = 'arraybuffer';
-      video.onopen = refreshReady;
+      video.onopen = () => refreshRtcReady(attempt);
       video.onmessage = e => {
         if (rtc !== attempt || !(e.data instanceof ArrayBuffer)) return;
-        refreshReady();
+        refreshRtcReady(attempt);
         onRtcVideo(e.data);
       };
       ctl.onopen = () => { if (rtc === attempt) ctl.send(JSON.stringify({ type: 'auth', token })); };
@@ -1434,12 +1493,16 @@
         try { msg = JSON.parse(e.data); } catch (_) { return; }
         if (msg.type === 'auth_ok') {
           attempt.authed = true;
-          refreshReady();
+          refreshRtcReady(attempt);
         } else if (attempt.authed) {
           const now = performance.now();
           if (msg.type === 'pong' && msg.t > 0 && msg.t <= now && now - msg.t <= RTC_CONTROL_TIMEOUT_MS) {
             attempt.controlPongAt = now;
-            attempt.controlSamples++;
+            if (attempt.pathTimer && msg.t >= attempt.pathProbeAt) {
+              clearTimeout(attempt.pathTimer);
+              attempt.pathTimer = null;
+            }
+            probeDirectVideo(now);
           }
           handleServerMessage(msg, 'rtc');
         }
@@ -1454,17 +1517,18 @@
       pc.oniceconnectionstatechange = () => {
         if (rtc !== attempt) return;
         const state = pc.iceConnectionState;
-        if (state === 'failed' || state === 'closed') retryRtc(attempt, 'ICE ' + state);
-        else if (state === 'disconnected') suspendRtc(attempt);
+        if (state === 'closed') retryRtc(attempt, 'ICE closed');
+        else if (state === 'failed') suspendRtc(attempt);
+        else if (state === 'disconnected') waitForRtcRecovery(attempt);
         else if (state === 'connected' || state === 'completed') {
-          clearTimeout(attempt.disconnectedTimer);
-          attempt.disconnectedTimer = null;
-          refreshReady();
+          refreshRtcReady(attempt);
           if (attempt.ready) detectRtcPath(attempt);
         }
       };
       pc.onconnectionstatechange = () => {
-        if (['failed', 'closed'].includes(pc.connectionState)) retryRtc(attempt, 'peer connection ' + pc.connectionState);
+        if (rtc !== attempt) return;
+        if (pc.connectionState === 'closed') retryRtc(attempt, 'peer connection closed');
+        else if (pc.connectionState === 'failed') suspendRtc(attempt);
       };
       const offer = await pc.createOffer();
       if (rtc !== attempt) return;
@@ -1472,8 +1536,7 @@
       if (rtc !== attempt) return;
       sendRtcSignal(attempt, 'rtc_offer', { sdp: offer.sdp });
       attempt.offerSent = true;
-      for (const ice of attempt.localIce) sendRtcSignal(attempt, 'rtc_ice', ice);
-      attempt.localIce.length = 0;
+      flushLocalIce(attempt);
     } catch (error) {
       retryRtc(attempt, error.name);
     }
@@ -1491,32 +1554,41 @@
     try {
       await attempt.pc.setRemoteDescription({ type: 'answer', sdp });
       if (rtc !== attempt) return;
-      attempt.remoteSet = true;
       if (!attempt.ready) {
         clearTimeout(attempt.timeout);
         attempt.timeout = setTimeout(() => retryRtc(attempt, 'ICE checks timed out'), RTC_ICE_TIMEOUT_MS);
       }
-      for (const ice of attempt.remoteIce) addRemoteIce(attempt, ice);
-      attempt.remoteIce.length = 0;
+      applyQueuedIce(attempt);
     } catch (error) {
       retryRtc(attempt, error.name);
     }
   }
 
+  function fallBackDirectVideo(attempt) {
+    if (!attempt || rtc !== attempt || (!rtcVideoCommitted && !attempt.probeAt)) return;
+    attempt.probeAt = 0;
+    attempt.videoRetryAt = performance.now() + 3000;
+    rtcVideoCommitted = false;
+    directFrameProbeAt = 0;
+    dropDecoder('rtc');
+    out.send(JSON.stringify({ type: 'video_route', route: 'ws' }));
+    if (preferH264) requestKeyFrame('ws');
+    updateQuality();
+  }
+
+  function waitForRtcRecovery(attempt) {
+    if (attempt.disconnectGrace || attempt.disconnectedTimer) return;
+    attempt.disconnectGrace = setTimeout(() => suspendRtc(attempt), RTC_DISCONNECT_GRACE_MS);
+  }
+
   function suspendRtc(attempt) {
-    if (attempt.disconnectedTimer) return;
-    if (attempt.ready) {
-      attempt.ready = false;
-      attempt.controlPongAt = 0;
-      attempt.probeAt = 0;
-      rtcVideoCommitted = false;
-      directFrameProbeAt = 0;
-      dropDecoder('rtc');
-      if (live()) ws.send(JSON.stringify({ type: 'video_route', route: 'ws' }));
-      if (preferH264) requestKeyFrame();
-      updateQuality();
-    }
-    const restarting = attempt.restarting || (!attempt.noRestart && attempt.remoteSet);
+    if (rtc !== attempt || attempt.disconnectedTimer) return;
+    clearTimeout(attempt.disconnectGrace);
+    attempt.disconnectGrace = null;
+    attempt.ready = false;
+    attempt.controlPongAt = 0;
+    fallBackDirectVideo(attempt);
+    const restarting = attempt.restarting || attempt.remoteSet;
     if (restarting) restartRtcIce(attempt);
     attempt.disconnectedTimer = setTimeout(() => retryRtc(attempt, 'ICE disconnected', 300), restarting ? 6500 : 2200);
   }
@@ -1524,11 +1596,23 @@
   function pathChanged(networkChanged = false) {
     if (stopped || !token) return;
     if (!live()) {
+      if (networkChanged && rtc) rtc.restartAfterReconnect = true;
       if (!ws || performance.now() - connectingSince > 1000) relink();
       return;
     }
-    if (!rtc?.ready) retryRtc(rtc, 'network changed', 350);
-    else if (networkChanged) restartRtcIce(rtc);
+    if (networkChanged && !rtc?.restarting) {
+      if (rtc?.remoteSet && rtcControl()) {
+        if (!rtc.pathTimer) {
+          const attempt = rtc;
+          attempt.pathProbeAt = performance.now();
+          attempt.pathTimer = setTimeout(() => {
+            attempt.pathTimer = null;
+            restartRtcIce(attempt);
+          }, RTC_PATH_PROBE_MS);
+        }
+      } else if (rtc?.remoteSet) restartRtcIce(rtc);
+      else retryRtc(rtc, 'network changed', 350);
+    }
     if (!handoverTimer) {
       const socket = ws;
       handoverPingAt = performance.now();
@@ -1561,9 +1645,14 @@
         break;
       }
       case 'rtc_state':
-        if (!msg.ready && attempt.ready) suspendRtc(attempt);
+        attempt.hostReady = msg.ready === true;
+        if (attempt.hostReady) refreshRtcReady(attempt);
+        else if (attempt.ready) waitForRtcRecovery(attempt);
         break;
-      case 'rtc_error': retryRtc(attempt, msg.reason); break;
+      case 'rtc_error':
+        if (msg.reason === 'phone ICE failed') suspendRtc(attempt);
+        else retryRtc(attempt, msg.reason);
+        break;
     }
     return true;
   }
@@ -1592,6 +1681,7 @@
             rttJitterMs = rttJitterMs === null ? delta : rttJitterMs * 0.7 + delta * 0.3;
           }
           rttMs = sample;
+          if (transport === 'rtc' && rtcVideoCommitted) trackDirectLatency(rtc, sample);
           showStats();
         }
         return;
@@ -1650,10 +1740,20 @@
         return;
       }
       if (msg.type === 'keyboard_requested') {
-        if (nativeKeyboard && !nativeKeyboardShown && !workspace.hidden && !screenLocked &&
-            !engineRecovering && $('settings').hidden && !workspace.classList.contains('home-active')) {
-          tellHost({ type: 'native_keyboard', show: true });
+        // An editor on the phone took focus, as a tap on a text field does: open this device's keyboard for it.
+        if (workspace.hidden || screenLocked || engineRecovering || !$('settings').hidden ||
+            workspace.classList.contains('home-active')) return;
+        if (nativeKeyboard) {
+          if (!nativeKeyboardShown) tellHost({ type: 'native_keyboard', show: true });
+        } else if (keyboardInset !== null && !(keyboardInset > 0)) {
+          imeInput.focus({ preventScroll: true });
+          tellHost({ type: 'remote_keyboard', active: true, show: true });
         }
+        return;
+      }
+      if (msg.type === 'ack' && msg.op === 'compose') {
+        hostComposes = false;
+        if (composeText) showLocalComposition();
         return;
       }
       if (typeof msg.leakedToDefaultDisplay === 'boolean') {
@@ -1678,7 +1778,7 @@
   }
 
   // Measure control and direct paths separately: old video packets cannot keep a dead control link alive.
-  const CONTROL_TIMEOUT_MS = 8500, SIGNAL_TIMEOUT_MS = 15000, CONNECT_TIMEOUT_MS = 9000, HANDOVER_PROBE_MS = 4500;
+  const CONTROL_TIMEOUT_MS = 8500, SIGNAL_TIMEOUT_MS = 15000, CONNECT_TIMEOUT_MS = 9000, HANDOVER_PROBE_MS = 2500;
   const VIDEO_QUIET_MS = 6000, VIDEO_KEYFRAME_TIMEOUT_MS = 4500;
   let lastControlAt = 0, connectTimer = null, connectingSince = 0;
   let handoverTimer = null, handoverPingAt = 0;
@@ -1707,6 +1807,15 @@
     }
   }
 
+  function probeDirectVideo(now) {
+    const channel = rtcControl();
+    if (!preferH264 || rtcVideoCommitted || !channel || (localHomeShown && !localHomeLeaving) ||
+        now < (rtc.videoRetryAt || 0) || (rtc.probeAt && now - rtc.probeAt < 12000)) return;
+    rtc.probeAt = now;
+    dropDecoder('rtc');
+    out.send(JSON.stringify({ type: 'video_route', route: 'probe' }), channel);
+  }
+
   function probeLinks() {
     if (!live() && !rtc?.ready) return;
     const now = performance.now();
@@ -1718,19 +1827,12 @@
     if (rtc?.ready && rtc.ctl.readyState === 'open' && rtc.ctl.bufferedAmount < RTC_CONTROL_BUFFER_LIMIT) {
       rtc.ctl.send(ping);
     }
-    const directControl = rtcControl();
-    if (preferH264 && !rtcVideoCommitted && directControl && rtc.controlSamples >= 2 && now - rtc.readyAt >= 2000 &&
-        (!rtc.probeAt || now - rtc.probeAt >= 12000)) {
-      rtc.probeAt = now;
-      dropDecoder('rtc');
-      out.send(JSON.stringify({ type: 'video_route', route: 'probe' }), directControl);
-    }
     const expectingVideo = !localHomeShown || localHomeLeaving;
     if (!engineRecovering && preferH264 && rtcVideoCommitted && expectingVideo && now - lastPaintAt > 5000) {
       if (!directFrameProbeAt) {
         directFrameProbeAt = now;
-        requestKeyFrame('rtc');
-      } else if (now - directFrameProbeAt >= 3000) suspendRtc(rtc);
+        requestKeyFrame('rtc', true);
+      } else if (now - directFrameProbeAt >= 3000) fallBackDirectVideo(rtc);
     }
     if (mediaWs?.readyState === WebSocket.OPEN) {
       if (now - lastMediaAt > 6500) connectVideoSocket();
@@ -1744,11 +1846,11 @@
         // The browser accepted compressed frames but never output a picture.
         retriedDecoder = true;
         initH264Decoder(h264Config, true);
-      } else if (waiting > 8000 && rtc?.ready && frameRecoveryRetries < 2) {
+      } else if (waiting > 8000 && rtcVideoCommitted && frameRecoveryRetries < 2) {
         frameRecoveryRetries++;
         frameRecoverySince = now;
-        retryRtc(rtc, 'no decoded video after key frame requests');
-      } else if (waiting > 12000 || (waiting > 8000 && rtc?.ready && frameRecoveryRetries >= 2)) {
+        fallBackDirectVideo(rtc);
+      } else if (waiting > 12000) {
         frameRecoveryRetries = 0;
         fallbackToJpeg(true);
       } else {
@@ -1900,14 +2002,14 @@
 
   function connectWebSocket() {
     if (stopped || !token) return;
-    const resumeSession = canResumeDirect() ? sessionId : undefined;
-    if (resumeSession) closeSignaling();
+    const resumeSession = sessionId || undefined;
+    if (resumeSession) closeSignaling(true);
     else closeTransport();
     const socket = openSocket('/ws');
     ws = socket;
     connectingSince = performance.now();
     connectTimer = setTimeout(() => { if (!wsAuthed) controlSocketLost(socket); }, CONNECT_TIMEOUT_MS);
-    if (!resumeSession) pollTimer = setTimeout(scheduleFallbackPoll, 350);
+    if (!canResumeDirect()) pollTimer = setTimeout(scheduleFallbackPoll, 350);
 
     socket.onopen = () => {
       if (ws !== socket) return;
@@ -1932,9 +2034,11 @@
         clearTimeout(pollTimer);
         pollTimer = null;
         stopFallbackPoll();
-        const resumed = rtc && resumeSession === msg.session;
-        if (resumed) rtc.socket = socket;
-        else if (resumeSession) {
+        const resumed = resumeSession === msg.session;
+        if (resumed) {
+          if (rtc && !rtc.ready && !rtc.remoteSet && !rtc.restarting) closeRtc();
+          if (rtc) rtc.socket = socket;
+        } else if (resumeSession) {
           closeRtc();
           closeVideoSocket();
           resetDecoder();
@@ -1947,7 +2051,7 @@
         engineRecovering = false;
         if (msg.engineRecovering === true) {
           showEngineRecovery(msg.engineReason || '');
-        } else if (!resumed) {
+        } else if (!resumed || linkKind === 'lost' || linkKind === 'failed') {
           if (!hasRenderedFrame) pictureHoldUntil = performance.now() + PICTURE_HOLD_MS;
           setLink('opening');
           if (preferH264) frameRecoverySince = lastControlAt;
@@ -1959,6 +2063,7 @@
         socket.send(JSON.stringify({ type: 'local_home', on: localHomeShown }));
         requestSound();
         loadLocalApps();
+        if (resumed && rtc?.restartAfterReconnect) restartRtcIce(rtc);
         beginRtc();
         probeLinks();
         if (!pingTimer) pingTimer = setInterval(probeLinks, 1500);
@@ -1984,10 +2089,11 @@
     // One controller uses the phone at a time: another is using it (4005), or another took it over (4006).
     if (code === 4005) { endedByPhone('in_use', nameInReason(reason)); return; }
     if (code === 4006) { endedByPhone('taken_over', nameInReason(reason)); return; }
-    if (canResumeDirect()) {
-      closeSignaling();
-    } else {
-      closeTransport();
+    const direct = canResumeDirect();
+    if (rtc?.restarting) rtc.restartAfterReconnect = true;
+    if (sessionId) closeSignaling(true);
+    else closeTransport();
+    if (!direct) {
       streamBadge.textContent = 'HTTP';
       if (wsOpenedOnce) state(words.disconnected);
       setLink(hasRenderedFrame || wsOpenedOnce ? 'lost' : 'connecting');
@@ -1995,7 +2101,7 @@
     }
     if (stopped || !token) return;
     wsConsecutiveFails++;
-    const retryMs = wsConsecutiveFails <= 1 ? 500 : wsConsecutiveFails <= 3 ? 1500 : 3500;
+    const retryMs = wsConsecutiveFails <= 1 ? 150 : wsConsecutiveFails <= 3 ? 1000 : 3000;
     reconnectTimer = setTimeout(connectWebSocket, retryMs);
   }
 
@@ -2440,9 +2546,43 @@
   }
 
   let composing = false, compositionEcho = '', echoTimer = 0;
+  // The phone takes up to 1000 characters a message; longer text, such as a paste, goes in order in parts.
+  const TEXT_PART = 1000;
   function commitText(text) {
     if (!text) return;
-    sendWsOrRest({ type: 'text', text }, 'text', { text });
+    hideLocalComposition();
+    let part = '';
+    for (const ch of text) {
+      if (part.length + ch.length > TEXT_PART) { sendWsOrRest({ type: 'text', text: part }, 'text', { text: part }); part = ''; }
+      part += ch;
+    }
+    if (part) sendWsOrRest({ type: 'text', text: part }, 'text', { text: part });
+  }
+
+  // Text still being composed (pinyin, a word Gboard has not finished) shows in the phone's editor as it is typed.
+  // Only when the phone cannot show it does this page show it beside the cursor instead.
+  let hostComposes = true, composeText = '';
+  function sendCompose(text) {
+    composeText = text.slice(0, TEXT_PART);
+    if (!hostComposes) { showLocalComposition(); return; }
+    const channel = inputChannel();
+    if (!channel || screenLocked) return;
+    out.send(JSON.stringify({ type: 'compose', text: composeText }), channel);
+  }
+  function showLocalComposition() {
+    if (keyboardInset === null && !nativeKeyboard) {
+      imeInput.classList.toggle('composing', !!composeText);
+      imeInput.style.setProperty('--ime-width', `${Math.max(2, Array.from(composeText).length + 1)}em`);
+    } else {
+      imePreview.textContent = composeText;
+      imePreview.hidden = !composeText;
+      positionImePreview();
+    }
+  }
+  function hideLocalComposition() {
+    imeInput.classList.remove('composing');
+    imeInput.style.removeProperty('--ime-width');
+    imePreview.hidden = true;
   }
 
   // ---- the app's own keyboard (iOS): a native text field takes the keys and composes Chinese and other scripts
@@ -2457,14 +2597,13 @@
       return;
     }
     if (typeof m.compose === 'string') {
-      imePreview.textContent = m.compose.slice(0, 200);
-      imePreview.hidden = !m.compose;
-      positionImePreview();
+      if (!composeText) hostComposes = true;
+      sendCompose(m.compose);
       return;
     }
     if (typeof m.text === 'string') {
-      imePreview.hidden = true;
-      commitText(m.text.slice(0, 4096));
+      composeText = '';
+      commitText(m.text);
       return;
     }
     const code = { Backspace: 67, Enter: 66 }[m.key];
@@ -2474,27 +2613,21 @@
   imeInput.addEventListener('compositionstart', () => {
     composing = true;
     compositionEcho = '';
-    imeInput.classList.add('composing');
+    hostComposes = true;
+    composeText = '';
   });
-  imeInput.addEventListener('compositionupdate', e => {
-    if (keyboardInset === null) {
-      imeInput.style.setProperty('--ime-width', `${Math.max(2, Array.from(e.data).length + 1)}em`);
-    } else {
-      imePreview.textContent = e.data;
-      imePreview.hidden = !e.data;
-      positionImePreview();
-    }
-  });
+  imeInput.addEventListener('compositionupdate', e => sendCompose(e.data || ''));
   imeInput.addEventListener('compositionend', e => {
     composing = false;
-    imeInput.classList.remove('composing');
-    imeInput.style.removeProperty('--ime-width');
-    imePreview.hidden = true;
     compositionEcho = e.data;
     clearTimeout(echoTimer);
     // WebKit can dispatch a final input event for the same committed text in this turn.
     echoTimer = setTimeout(() => { compositionEcho = ''; }, 0);
-    commitText(e.data);
+    // Finished text replaces the composing text on the phone; nothing finished (Escape) removes it.
+    if (e.data) commitText(e.data);
+    else if (composeText) sendCompose('');
+    composeText = '';
+    hideLocalComposition();
     resetImeInput();
   });
   imeInput.addEventListener('input', e => {
@@ -2552,15 +2685,41 @@
   });
   let qualityPreset = 'ultra';
   try { qualityPreset = localStorage.getItem('dd-remote-quality') || qualityPreset; } catch (_) {}
+  function trackDirectLatency(attempt, sample) {
+    const samples = attempt.videoRtt ||= [];
+    samples.push(sample);
+    if (samples.length > 6) samples.shift();
+    const floor = attempt.videoRttFloor ?? Math.min(...samples);
+    // A consistently high RTT may just be distance. Repeated spikes above this path's recent floor indicate
+    // queueing or instability, even when the encoder's send queue and ICE connection still look healthy.
+    const spikes = samples.filter(rtt => rtt >= Math.max(125, floor + 80, floor * 1.5)).length;
+    const previous = attempt.videoLimit;
+    let next = previous;
+    if (spikes >= 2) next = 'limited';
+    else if (previous && samples.length === 6 && spikes === 0) next = previous === 'limited' ? 'recovering' : undefined;
+    if (next === previous) return;
+    attempt.videoLimit = next;
+    attempt.videoRttFloor = next ? floor : undefined;
+    samples.length = 0;
+    updateQuality();
+  }
+
   function updateQuality() {
     if (!live()) return;
     const phone = devices.find(p => p.ip === currentIp);
     const limitTailcat = !rtcVideoCommitted && phone?.route === 'accountless' && phone.tailcatPath !== 'direct';
     const relay = !rtcVideoCommitted && (phone?.route === 'derp' || phone?.route === 'peerRelay');
+    // Keep a detected weak-link cap during a temporary video fallback on the same peer.
+    const limitDirect = preferH264 ? rtc?.videoLimit : undefined;
+    let maxFps = 60, maxKbps = 0;
+    if (limitTailcat) { maxFps = 10; maxKbps = 500; }
+    else if (relay) { maxFps = 15; maxKbps = 1000; }
+    else if (limitDirect === 'limited') { maxFps = 15; maxKbps = 800; }
+    else if (limitDirect === 'recovering') { maxFps = 30; maxKbps = 1600; }
     const text = JSON.stringify({
+      // Adjust the direct stream in place. Changing the preset scale would restart the encoder.
       type: 'quality', preset: limitTailcat ? 'smooth' : qualityPreset,
-      maxFps: limitTailcat ? 10 : relay ? 15 : 60,
-      maxKbps: limitTailcat ? 500 : relay ? 1000 : 0,
+      maxFps, maxKbps,
     });
     if (text === sentQuality) return;
     sentQuality = text;
@@ -3618,6 +3777,7 @@
       if (preferH264) {
         frameRecoverySince = performance.now();
         retriedDecoder = false;
+        probeDirectVideo(frameRecoverySince);
         requestKeyFrame();
       }
       leaveTimer = setTimeout(() => {

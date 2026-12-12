@@ -15,8 +15,8 @@
       emptyTitle: '还没有设备', emptyBody: '在 Android 设备上安装 DD远程 并开启远程控制，然后在这里添加。',
       devicesSummary: (online, total) => online === total ? `${total} 台设备在线` : `${online} 台在线，共 ${total} 台`,
       pairNearbyTitle: '局域网连接', pairNearbyHint: '两台设备连接同一 Wi‑Fi',
-      pairCrossGroup: '跨网连接', pairCatTitle: 'Tailcat（免登录）', pairAccountTitle: 'Tailscale 账号',
-      pairCatHint: '通过邀请码跨网配对，无需账号',
+      pairCrossGroup: '跨网连接', pairCatTitle: '使用 Tailcat 免登录', pairAccountTitle: '使用 Tailscale 账号登录',
+      pairCatHint: '通过一次性邀请跨网配对',
       pairChoiceFoot: '在 Android 设备上打开 DD远程 › 添加设备，选择相同的连接方式。',
       pairSignedInBadge: '已登录',
       pairMethodTabs: '配对方式',
@@ -25,18 +25,38 @@
       pairCatCodeInvalid: '请粘贴完整的长邀请码。',
       pairCatConnectingTitle: '正在连接', pairCatConnecting: '正在联系 Android 设备…',
       pairCatWaitingTitle: '确认配对', pairCatVerifyCode: '配对校验码',
-      pairCatWaiting: '在 Android 设备上核对校验码，再允许配对。',
+      pairCatWaiting: '核对两端的校验码。确认一致后，在被控端点「一致，允许配对」。',
       pairCatWaitBadge: '等待 Android 设备确认',
+      pairCatCancel: '取消配对',
       pairCatRetry: '返回重试',
       pairCatFailedTitle: '未完成配对',
       pairCatInvalid: '邀请码无效、已失效或已取消。请在 Android 设备上生成新邀请。',
       pairCatMismatch: '设备身份校验失败，请确认邀请码来自你要连接的 Android 设备。',
       pairCatFailed: '暂时无法完成配对，请重试。',
       pairAccountReady: '在 Android 设备上开启远程控制并登录同一 Tailscale 账号，设备会自动出现在「我的设备」。',
+      pairAccountReadyWithAccount: account => `当前账号：${account}。请确认 Android 设备已开启远程控制，且在「连接方式」里显示相同的 Tailscale 账号和网络。`,
       pairAccountHint: '两端登录同一账号自动发现设备',
       pairAccountSetupTitle: '登录 Tailscale 账号',
       pairAccountSignedTitle: '已连接 Tailscale',
       pairAccountDone: '返回我的设备',
+      tailReconnecting: '正在重连',
+      tailReconnectingTitle: 'Tailscale 暂时连不上服务器',
+      tailReconnectingDetail: account => account
+        ? `当前账号：${account}。已登录但暂时无法连接 Tailscale 服务器，设备列表可能无法更新。请检查网络或代理设置。`
+        : '已登录但暂时无法连接 Tailscale 服务器，设备列表可能无法更新。请检查网络或代理设置。',
+      tailReconnectingAccount: account => account ? `正在重连 · ${account}` : '正在重连',
+      tailTagged: '设备已打标签',
+      tailTaggedDetail: account => account
+        ? `当前账号：${account}。这台控制端在 Tailscale 中带有标签（Tag），DD远程 仅允许同一用户的个人设备互通，请移除标签或使用个人账号重新登录。`
+        : '这台控制端在 Tailscale 中带有标签（Tag），DD远程 仅允许同一用户的个人设备互通，请移除标签或使用个人账号重新登录。',
+      tailFilteredDetail: (account, n) => account
+        ? `当前账号：${account}。当前网络中有 ${n} 台 DD远程 设备，但它们属于其他 Tailscale 用户、共享设备或带有标签。请确认两端登录同一个 Tailscale 个人账号（不同登录方式如 Google 与 GitHub 即使邮箱相同也会生成不同网络）。`
+        : `当前网络中有 ${n} 台 DD远程 设备，但它们属于其他 Tailscale 用户、共享设备或带有标签。请确认两端登录同一个 Tailscale 个人账号。`,
+      tailnetPeerOffline: 'Tailscale 离线 · 请在 Android 设备开启远程控制',
+      emptySignedInBody: account => `已登录 Tailscale（${account}）。请确认 Android 设备已开启远程控制，并在「连接方式」里核对两端的 Tailscale 账号与网络是否一致。`,
+      emptyTailOffline: account => account
+        ? `已登录 Tailscale（${account}），但当前连不上 Tailscale 服务器。请检查网络或代理设置，或改用局域网 / Tailcat 连接。`
+        : '已登录 Tailscale，但当前连不上 Tailscale 服务器。请检查网络或代理设置，或改用局域网 / Tailcat 连接。',
       pairScanHelp: '扫描或选取 Android 设备上的配对二维码',
       pairScanFootLan: '请确保两台设备连接同一 Wi‑Fi，且 Android 设备已开启局域网连接。',
       pairScanFootCat: '扫码后请在 Android 设备上核对校验码并允许配对。',
@@ -98,13 +118,13 @@
       tailSetup: '两端登录同一个 Tailscale 账号，并在 Android 上开启远程控制。',
       signinOpen: '登录 Tailscale',
       signinWait: '在浏览器完成授权后，回到 DD远程。',
-      connect: '连接', connectAnyway: '仍然尝试连接',
+      connect: '连接',
       phonesTitle: '我的设备', discoveredTitle: '新发现的 Android 设备',
       newlyFound: '新发现', lastOnline: '上次在线', lastSignedIn: '上次已登录',
       refreshDevices: '刷新设备', pullToRefresh: '松手刷新', refreshingDevices: '正在刷新…',
       refreshedDevices: '已更新', refreshDevicesFailed: '暂无法刷新', refreshSyncTimeout: '同步超时，请重试',
       online: '在线', routes: { accountless: 'Tailcat（免登录）', lan: '同一 Wi‑Fi', direct: '经 Tailscale · 直连', derp: '经 Tailscale · 中转', peerRelay: '经 Tailscale · 中转' },
-      offline: '离线', offlineHint: '未开启远程控制或已离线', last: '上次使用',
+      checkingDevice: '正在确认状态…', unconfirmedDevice: '暂未确认在线', last: '上次使用',
       errorTitle: 'Tailscale 无法启动', signOut: '退出登录',
       signOutAsk: '退出 Tailscale 登录？这台设备会清除本地身份、已信任的安全校验码和配对令牌，之后可换账号重新登录。',
       signedIn: n => n ? `已登录 · ${n}` : '已登录',
@@ -158,8 +178,8 @@
       emptyTitle: 'No devices yet', emptyBody: 'Install DD-Remote on your Android device and turn on Remote, then add it here.',
       devicesSummary: (online, total) => online === total ? `${total} ${total === 1 ? 'device' : 'devices'} online` : `${online} of ${total} online`,
       pairNearbyTitle: 'Local network', pairNearbyHint: 'Both devices are on the same Wi-Fi',
-      pairCrossGroup: 'Across networks', pairCatTitle: 'Tailcat (no sign-in)', pairAccountTitle: 'Tailscale account',
-      pairCatHint: 'Pair across networks with an invitation',
+      pairCrossGroup: 'Across networks', pairCatTitle: 'Use Tailcat without signing in', pairAccountTitle: 'Sign in with Tailscale',
+      pairCatHint: 'Pair across networks with a one-time invitation',
       pairChoiceFoot: 'Open DD-Remote › Add a device on your Android device and choose the same method.',
       pairSignedInBadge: 'Signed in',
       pairMethodTabs: 'Pairing method',
@@ -170,16 +190,36 @@
       pairCatWaitingTitle: 'Confirm pairing', pairCatVerifyCode: 'Verification code',
       pairCatWaiting: 'Check that the codes match, then tap Codes match, allow pairing on Android.',
       pairCatWaitBadge: 'Waiting for Android approval',
+      pairCatCancel: 'Cancel pairing',
       pairCatRetry: 'Try again',
       pairCatFailedTitle: 'Pairing incomplete',
       pairCatInvalid: 'The invitation is invalid, expired or canceled. Create a new one on Android.',
       pairCatMismatch: 'Device verification failed. Check that the invitation came from the intended Android device.',
       pairCatFailed: 'Pairing could not be completed. Try again.',
       pairAccountReady: 'On Android, turn on remote control and sign in to the same Tailscale account. The device will appear in My devices.',
+      pairAccountReadyWithAccount: account => `Signed in as ${account}. Check that Remote is on and Android shows the same Tailscale account and tailnet under Connection.`,
       pairAccountHint: 'Sign in to the same account on both devices',
       pairAccountSetupTitle: 'Sign in to Tailscale',
       pairAccountSignedTitle: 'Connected to Tailscale',
       pairAccountDone: 'Back to My devices',
+      tailReconnecting: 'Reconnecting',
+      tailReconnectingTitle: 'Can’t reach Tailscale yet',
+      tailReconnectingDetail: account => account
+        ? `Signed in as ${account}, but this device cannot reach Tailscale servers right now. Check your internet or proxy settings.`
+        : 'Signed in, but this device cannot reach Tailscale servers right now. Check your internet or proxy settings.',
+      tailReconnectingAccount: account => account ? `Reconnecting · ${account}` : 'Reconnecting',
+      tailTagged: 'Tagged device',
+      tailTaggedDetail: account => account
+        ? `Signed in as ${account}. This controller has Tailscale tags; DD-Remote only connects personal devices owned by the same user. Remove the tags or sign in with a personal account.`
+        : 'This controller has Tailscale tags; DD-Remote only connects personal devices owned by the same user. Remove the tags or sign in with a personal account.',
+      tailFilteredDetail: (account, n) => account
+        ? `Signed in as ${account}. Found ${n} DD-Remote ${n === 1 ? 'device' : 'devices'} on this tailnet owned by another user, shared in, or tagged. Make sure both ends use the exact same Tailscale login provider and account.`
+        : `Found ${n} DD-Remote ${n === 1 ? 'device' : 'devices'} on this tailnet owned by another user, shared in, or tagged. Make sure both ends use the exact same Tailscale login provider and account.`,
+      tailnetPeerOffline: 'Offline on Tailscale · turn on Remote on Android',
+      emptySignedInBody: account => `Signed in to Tailscale (${account}). Check that Remote is on and both devices show the same Tailscale account and tailnet under Connection.`,
+      emptyTailOffline: account => account
+        ? `Signed in to Tailscale (${account}), but Tailscale servers are currently unreachable. Check your internet or proxy settings, or use Local network / Tailcat.`
+        : 'Signed in to Tailscale, but Tailscale servers are currently unreachable. Check your internet or proxy settings, or use Local network / Tailcat.',
       pairScanHelp: 'Scan or choose the pairing QR code on Android',
       pairScanFootLan: 'Make sure both devices are on the same Wi-Fi with Local network enabled on Android.',
       pairScanFootCat: 'After scanning, confirm the verification code on your Android device.',
@@ -241,13 +281,13 @@
       tailSetup: 'Sign in to the same Tailscale account on both devices and turn on remote control on Android.',
       signinOpen: 'Sign in to Tailscale',
       signinWait: 'Waiting for authorization in your browser. Return to DD-Remote when it finishes.',
-      connect: 'Connect', connectAnyway: 'Try to connect anyway',
+      connect: 'Connect',
       phonesTitle: 'My devices', discoveredTitle: 'Discovered Android devices',
       newlyFound: 'Newly found', lastOnline: 'Previously online', lastSignedIn: 'Previously signed in',
       refreshDevices: 'Refresh devices', pullToRefresh: 'Release to refresh', refreshingDevices: 'Refreshing…',
       refreshedDevices: 'Updated', refreshDevicesFailed: 'Could not refresh', refreshSyncTimeout: 'Sync timed out. Try again.',
       online: 'Online', routes: { accountless: 'Tailcat (no sign-in)', lan: 'Same Wi‑Fi', direct: 'Via Tailscale · direct', derp: 'Via Tailscale · relay', peerRelay: 'Via Tailscale · relay' },
-      offline: 'Offline', offlineHint: 'Remote is off or device is offline', last: 'Last used',
+      checkingDevice: 'Checking status…', unconfirmedDevice: 'Online status unconfirmed', last: 'Last used',
       errorTitle: 'Tailscale could not start', signOut: 'Sign out',
       signOutAsk: 'Sign out of Tailscale? This device clears its local identity, trusted verification codes and pairing tokens so you can sign in with another account.',
       signedIn: n => n ? `Signed in · ${n}` : 'Signed in',
@@ -409,13 +449,24 @@
   let refreshStatus = '', refreshTimer = 0, refreshRequest = null, pullStart = null;
   let startingSince = 0, startingTick = 0, loginURLInUse = '';
 
+  function tailscaleAccountLabel() {
+    const account = String(state.account || '').trim();
+    const tailnet = String(state.tailnet || '').trim();
+    if (account && tailnet && account.toLowerCase() !== tailnet.toLowerCase()) return `${account} · ${tailnet}`;
+    return account || tailnet || '';
+  }
+
   function renderTailStatus() {
     const phase = state.state;
     const canSignIn = phase === 'needs_login' && !!state.url;
     const waiting = canSignIn && loginURLInUse === state.url;
     const running = phase === 'running';
+    const tailOffline = running && state.online === 'false';
+    const selfTagged = running && state.selfTagged === 'true';
+    const filteredPeers = running ? Number(state.filteredPeers || 0) : 0;
+    const accountLabel = tailscaleAccountLabel();
     const failed = phase === 'error';
-    const pending = phase === 'starting' || phase === 'needs_approval' || waiting;
+    const pending = phase === 'starting' || phase === 'needs_approval' || waiting || tailOffline || selfTagged || filteredPeers > 0;
     let status, detail, heading;
     if (phase === 'starting') {
       if (!startingTick) {
@@ -438,14 +489,27 @@
         status = T.tailApproval;
         detail = T.tailApprovalDetail;
         heading = T.tailApproval;
+      } else if (tailOffline) {
+        status = T.tailReconnecting;
+        detail = T.tailReconnectingDetail(accountLabel);
+        heading = T.tailReconnectingTitle;
+      } else if (selfTagged) {
+        status = T.tailTagged;
+        detail = T.tailTaggedDetail(accountLabel);
+        heading = T.pairAccountSignedTitle;
+      } else if (filteredPeers > 0) {
+        status = T.signedIn();
+        detail = T.tailFilteredDetail(accountLabel, filteredPeers);
+        heading = T.pairAccountSignedTitle;
       } else {
         status = running ? (iosHome && !devicesReady ? T.lastSignedIn : T.signedIn())
           : waiting ? T.tailWaiting : T.tailSignedOut;
-        detail = running ? T.pairAccountReady : waiting ? T.signinWait : T.tailSetup;
+        detail = running ? (accountLabel ? T.pairAccountReadyWithAccount(accountLabel) : T.pairAccountReady)
+          : waiting ? T.signinWait : T.tailSetup;
         heading = running ? T.pairAccountSignedTitle : waiting ? T.tailWaiting : T.pairAccountSetupTitle;
       }
     }
-    const tone = running ? 'ok' : failed ? 'err' : pending ? 'warn' : '';
+    const tone = failed ? 'err' : pending ? 'warn' : running ? 'ok' : '';
     $('tail-pill').className = tone ? `status-pill ${tone}` : 'status-pill';
     $('tail-dot').className = running || pending ? 'live-dot pulse' : 'live-dot';
     $('tail-tile').className = tone ? `tile pair-tile ${tone}` : 'tile pair-tile';
@@ -456,15 +520,20 @@
     $('open-login').hidden = !canSignIn;
     $('error-retry').hidden = !failed;
     $('account-done').hidden = !running;
-    $('pair-account-badge').hidden = !running;
+    const badge = $('pair-account-badge');
+    badge.hidden = !running;
+    badge.className = tailOffline || selfTagged ? 'badge warn' : 'badge ok';
+    badge.textContent = tailOffline ? T.tailReconnecting : selfTagged ? T.tailTagged : T.pairSignedInBadge;
   }
 
   function render() {
     renderTailStatus();
     renderPhones();
 
-    // The tailnet host name (dd-remote-ctl-…) means nothing to people; show this computer as "Name (Model)".
-    const signedText = state.state === 'running' ? T.signedIn(computerLabel()) : '';
+    const accountLabel = tailscaleAccountLabel() || computerLabel();
+    const signedText = state.state === 'running'
+      ? (state.online === 'false' ? T.tailReconnectingAccount(accountLabel) : T.signedIn(accountLabel))
+      : '';
     const me = $('me-card');
     if (me) {
       me.hidden = !localComputer;
@@ -544,32 +613,31 @@
   const chevron = '<svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
 
   function phoneStatus(p) {
-    if (p.checking) return T.refreshingDevices;
+    if (p.checking) return T.checkingDevice;
     if (p.cached && p.online) return T.lastOnline;
-    if (p.discovered && !p.online) return T.newlyFound;
-    return p.online ? [T.online, T.routes[p.route]].filter(Boolean).join(' · ') : T.offlineHint;
+    if (p.discovered && !p.online) return p.discoverable ? T.newlyFound : T.tailnetPeerOffline;
+    return p.online ? [T.online, T.routes[p.route]].filter(Boolean).join(' · ') : T.unconfirmedDevice;
   }
 
   function phoneRow(p, last) {
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.ip = p.ip;
-    b.className = 'row' + (p.online || p.discovered ? '' : ' offline');
-    // An offline phone stays clickable: the status is only the last check, and trying again rebuilds the
-    // tunnel and, if it still fails, shows what to check on the Android device.
-    b.disabled = !!p.cached;
+    b.className = 'row' + (p.online || (p.discovered && p.discoverable) ? '' : ' offline');
+    // Once the core has confirmed the pairing, a saved address can be tried while its status is checked.
+    b.disabled = !!p.cached && !knownPins.has(p.ip);
     b.innerHTML = `<span class="phone-row-art"></span><span class="text"><span class="t-body"></span><span class="t-small"><i class="dot${p.online && !p.cached ? ' ok' : ''}"></i><span></span></span></span>` +
       `<span class="phone-meta-right">${p.ip === last ? `<span class="phone-last">${T.last}</span>` : ''}${!b.disabled ? chevron : ''}</span>`;
     b.querySelector('.phone-row-art').appendChild(artElement(p, false));
     b.querySelector('.t-body').textContent = phoneLabel(p, false);
-    b.querySelector('.t-small span').textContent = p.online || p.discovered || p.checking ? phoneStatus(p) : T.offline;
+    b.querySelector('.t-small span').textContent = phoneStatus(p);
     b.addEventListener('click', () => { if (!b.disabled) connect(p); });
     return b;
   }
 
   function renderPhoneRows(list, devices, last) {
     const signature = JSON.stringify([resolveLang(langPref), last, devices.map(p =>
-      [p.ip, p.name, phoneLabel(p), phoneArt(p), p.online, p.route, p.cached, p.discovered, p.checking, knownPins.has(p.ip)])]);
+      [p.ip, p.name, phoneLabel(p), phoneArt(p), p.online, p.route, p.cached, p.discovered, p.discoverable, p.checking, knownPins.has(p.ip)])]);
     if (list.dataset.rendered === signature) return;
     list.dataset.rendered = signature;
     const focusedIP = list.contains(document.activeElement) ? document.activeElement?.dataset.ip : '';
@@ -580,11 +648,14 @@
 
   function renderPhones() {
     const last = recall('last-phone');
-    const checking = refreshStatus === 'refreshingDevices' && (!devicesReady || state.state === 'starting');
+    const checking = refreshStatus === 'refreshingDevices';
     const visible = new Map(cachedPhones.map(p => [p.ip, { ...p, cached: true }]));
-    for (const p of phones) visible.set(p.ip, iosHome && !devicesReady ? { ...p, cached: true } : p);
-    const trusted = [...knownPins.keys()].map(ip => visible.get(ip) ||
-      { ip, name: pinsCache.find(p => p.ip === ip)?.name || '', online: false, checking });
+    for (const p of phones) visible.set(p.ip, devicesReady ? p : { ...p, cached: true });
+    const savedNames = new Map(pinsCache.map(p => [p.ip, p.name]));
+    const trusted = [...knownPins.keys()].map(ip => {
+      const p = visible.get(ip) || { ip, online: false };
+      return { ...p, name: p.name || savedNames.get(ip) || '', checking: checking && !p.online };
+    });
     if (iosHome && !pinsLoaded) {
       for (const p of cachedPhones) {
         if (p.trusted && !knownPins.has(p.ip)) trusted.push({ ...p, cached: true });
@@ -601,9 +672,9 @@
     });
     const trustedIPs = new Set(trusted.map(p => p.ip));
     // Unpaired LAN phones are offered only inside local pairing.
-    const discovered = [...visible.values()].filter(p => p.discoverable && !trustedIPs.has(p.ip) && p.route !== 'lan')
+    const discovered = [...visible.values()].filter(p => (p.discoverable || p.tailnetPeer) && !trustedIPs.has(p.ip) && p.route !== 'lan')
       .map(p => ({ ...p, discovered: true }))
-      .sort((a, b) => phoneLabel(a).localeCompare(phoneLabel(b)));
+      .sort((a, b) => Number(Boolean(b.discoverable)) - Number(Boolean(a.discoverable)) || phoneLabel(a).localeCompare(phoneLabel(b)));
     $('discovered-phones').hidden = iosHome || discovered.length === 0;
     if (!iosHome) renderPhoneRows($('discovered-list'), discovered, last);
     const lead = devices.length === 1 ? devices[0] : null;
@@ -621,10 +692,11 @@
         heroArt.replaceChildren(art);
       }
       $('hero-go').hidden = false;
-      $('hero-go').disabled = !!lead.cached;
-      $('hero-go').textContent = lead.online ? T.connect : T.connectAnyway;
-      $('hero-go').classList.toggle('primary', !!lead.online);
-      $('hero-go').classList.toggle('secondary', !lead.online);
+      const canConnect = !lead.cached || knownPins.has(lead.ip);
+      $('hero-go').disabled = !canConnect;
+      $('hero-go').textContent = T.connect;
+      $('hero-go').classList.toggle('primary', canConnect);
+      $('hero-go').classList.toggle('secondary', !canConnect);
     }
     const rows = lead ? [] : devices.slice();
     if (iosHome) rows.push(...discovered);
@@ -632,15 +704,25 @@
     renderPhoneRows($('phone-list'), rows, last);
     const empty = pinsLoaded && !checking && devices.length === 0 && discovered.length === 0;
     $('empty-stage').hidden = !empty;
+    const emptyBody = $('empty-body');
+    if (emptyBody) {
+      const accountLabel = tailscaleAccountLabel();
+      const filteredPeers = Number(state.filteredPeers || 0);
+      if (state.state === 'running' && state.online === 'false') emptyBody.textContent = T.emptyTailOffline(accountLabel);
+      else if (state.state === 'running' && state.selfTagged === 'true') emptyBody.textContent = T.tailTaggedDetail(accountLabel);
+      else if (state.state === 'running' && filteredPeers > 0) emptyBody.textContent = T.tailFilteredDetail(accountLabel, filteredPeers);
+      else if (state.state === 'running' && accountLabel) emptyBody.textContent = T.emptySignedInBody(accountLabel);
+      else emptyBody.textContent = T.emptyBody;
+    }
     $('phones').classList.toggle('empty', empty);
     $('phones-card').hidden = empty || (!lead && rows.length === 0 && $('discovered-phones').hidden);
     const online = devices.filter(p => p.online && !p.cached).length;
-    $('home-summary').textContent = !checking && devices.length > 1 ? T.devicesSummary(online, devices.length) : '';
+    $('home-summary').textContent = devicesReady && devices.length > 1 && (!checking || online > 0) ? T.devicesSummary(online, devices.length) : '';
     if (iosHome && pinsLoaded && devicesReady && cacheSettled && state.state !== 'starting' && state.state !== 'error') {
       const snapshot = {
         signedIn: state.state === 'running',
-        phones: [...devices, ...discovered].map(({ ip, name, online, route, displayName, model, discoverable }) =>
-          ({ ip, name, online, route, displayName, model, discoverable, trusted: knownPins.has(ip) }))
+        phones: [...devices, ...discovered].map(({ ip, name, online, route, displayName, model, discoverable, tailnetPeer }) =>
+          ({ ip, name, online, route, displayName, model, discoverable, tailnetPeer, trusted: knownPins.has(ip) }))
       };
       const stored = JSON.stringify(snapshot);
       if (stored !== JSON.stringify(savedHome)) remember(homeCacheKey, stored);
@@ -1263,7 +1345,10 @@
   }
 
   function networkChanged() {
-    if (!current) return;
+    if (!current) {
+      refreshHomeDevices();
+      return;
+    }
     if (helloed) {
       postToFrame({ type: 'network_changed' });
       recoverRoute();
@@ -1424,7 +1509,7 @@
   function labelPairingElement(id, key) {
     const el = $(id);
     el.dataset.t = key;
-    el.textContent = T[key];
+    if (el.textContent !== T[key]) el.textContent = T[key];
   }
 
   function beginLanDiscovery() {
@@ -1459,6 +1544,7 @@
     const codeTitle = tailcat ? 'pairCatPaste' : 'pairCodeEntry';
     const title = tabbed ? (tailcat ? 'pairCatTitle' : 'pairNearbyTitle') : pairTitles[pane];
     labelPairingElement('connection-heading', title);
+    $('add-device-back').hidden = pane === 'catWait';
     labelPairingElement('pair-back-label', 'back');
     if (tabbed) {
       labelPairingElement('pair-enter-code', codeTitle);
@@ -1586,20 +1672,18 @@
     const connecting = state.state === 'connecting';
     const failed = !waiting && !connecting;
     const verification = $('pair-cat-verification');
-    verification.hidden = !waiting;
-    verification.textContent = waiting ? state.verification || '' : '';
-    $('pair-cat-verify-label').hidden = !waiting;
+    const code = waiting ? state.verification || '' : '';
+    if (verification.textContent !== code) verification.textContent = code;
     $('pair-cat-code-panel').hidden = !waiting;
     $('pair-cat-wait-pill').hidden = !waiting;
     $('pair-cat-spinner-tile').hidden = !connecting;
-    $('pair-cat-spinner').hidden = !connecting;
     $('pair-cat-shield-tile').hidden = !waiting;
     $('pair-cat-error-tile').hidden = !failed;
-    $('pair-cat-actions').hidden = !failed;
+    $('add-device-back').hidden = !failed;
+    $('pair-cat-cancel').hidden = failed;
+    $('pair-cat-retry').hidden = !failed;
     const titleKey = waiting ? 'pairCatWaitingTitle' : connecting ? 'pairCatConnectingTitle' : 'pairCatFailedTitle';
     labelPairingElement('connection-heading', titleKey);
-    labelPairingElement('pair-cat-title', titleKey);
-    labelPairingElement('pair-back-label', waiting || connecting ? 'cancel' : 'back');
     labelPairingElement('pair-cat-status', {
       waiting: 'pairCatWaiting', connecting: 'pairCatConnecting', expired: 'pairCatInvalid',
       mismatch: 'pairCatMismatch', failed: 'pairCatFailed',
@@ -1842,6 +1926,7 @@
     else showPairPane('choice');
   }
   $('add-device-back').addEventListener('click', backFromPairing);
+  $('pair-cat-cancel').addEventListener('click', backFromPairing);
   $('hero-go')?.addEventListener('click', () => { if (heroLead && !heroLead.cached) connect(heroLead); });
   function closePrefs() {
     togglePrefs(false);
@@ -1993,11 +2078,11 @@
       applyDeviceSnapshot(snapshot);
       const status = phones.some(p => p.route === 'accountless') ? 'refreshedDevices' :
         { running: 'refreshedDevices', needs_login: 'signinOpen', needs_approval: 'tailApproval' }[state.state];
-      finishRefresh(automatic && status ? '' : status || 'refreshDevicesFailed');
+      finishRefresh(automatic ? '' : status || 'refreshDevicesFailed');
       render();
     } catch (err) {
       if (request === refreshRequest) {
-        finishRefresh(err.status === 504 || request.signal.aborted ? 'refreshSyncTimeout' : 'refreshDevicesFailed');
+        finishRefresh(automatic ? '' : err.status === 504 || request.signal.aborted ? 'refreshSyncTimeout' : 'refreshDevicesFailed');
         renderPhones();
       }
     } finally {
@@ -2099,11 +2184,13 @@
       stream.close();
       events = null;
       devicesReady = false;
-      if (!iosHome) phones = phones.map(p => ({ ...p, online: false, discoverable: false }));
       sendDevices();
       render();
       eventRetry = setTimeout(listen, 1500);
     };
+  }
+  function refreshHomeDevices() {
+    if (!current && !document.hidden) refreshDevices(true);
   }
   window.ddRefreshState = () => {
     listen();
@@ -2119,12 +2206,16 @@
   refreshDevices(true);
   if (autoUpdates) checkUpdates(true);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && autoUpdates) {
+    if (document.hidden) return;
+    refreshHomeDevices();
+    if (autoUpdates) {
       announceUpdateWhenIdle();
       checkUpdates(true);
     }
   });
   if (iosHome && cachedPhones.some(p => p.route === 'lan')) startLanDiscovery();
+  window.addEventListener('online', networkChanged);
+  window.addEventListener('focus', refreshHomeDevices);
   loadLocalDevice();
   loadPins();
 })();

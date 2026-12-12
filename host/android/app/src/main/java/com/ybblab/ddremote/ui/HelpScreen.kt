@@ -39,13 +39,14 @@ fun HelpScreen(app: RemoteApp, onBack: () -> Unit, onOpenAccess: () -> Unit, onO
     val snapshot by app.sessions.snapshot.collectAsStateWithLifecycle()
     val tailnet by app.tailnet.state.collectAsStateWithLifecycle()
     val accountless by app.accountless.state.collectAsStateWithLifecycle()
+    val inputDenial by app.inputDiagnostics.lastDenial.collectAsStateWithLifecycle()
     val remoteEnabled by app.sessions.enabled.collectAsStateWithLifecycle()
     val starting by app.sessions.starting.collectAsStateWithLifecycle()
     val running = snapshot.state == RemoteService.State.RUNNING
     val online = remember(snapshot.state) {
         runCatching { context.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null }.getOrDefault(false)
     }
-    val crossNetworkReady = tailnet.status == TailnetState.Status.RUNNING ||
+    val crossNetworkReady = (tailnet.status == TailnetState.Status.RUNNING && tailnet.online && !tailnet.tagged) ||
         accountless.status == TailnetState.Status.RUNNING
 
     SubScreen(stringResource(R.string.ui_help_title), onBack = onBack) { padding ->
@@ -53,6 +54,17 @@ fun HelpScreen(app: RemoteApp, onBack: () -> Unit, onOpenAccess: () -> Unit, onO
             Text(emphasizeAppName(stringResource(R.string.ui_help_intro)), style = MaterialTheme.typography.bodyMedium, color = Ink.secondary,
                 modifier = Modifier.padding(start = 16.dp, bottom = 12.dp))
             Card {
+                if (inputDenial != null) {
+                    Check(
+                        ok = false,
+                        okTitle = R.string.ui_check_access_ok,
+                        badTitle = R.string.ui_check_input_bad,
+                        why = R.string.ui_check_input_why,
+                        action = R.string.ui_fix,
+                        onAction = onOpenAccess,
+                    )
+                    InsetDivider(48.dp)
+                }
                 Check(access.ready, R.string.ui_check_access_ok, R.string.ui_check_access_bad, R.string.ui_check_access_why,
                     R.string.ui_open_access, onOpenAccess)
                 InsetDivider(48.dp)
@@ -79,6 +91,8 @@ fun HelpScreen(app: RemoteApp, onBack: () -> Unit, onOpenAccess: () -> Unit, onO
             GroupTitle(stringResource(R.string.ui_faq), Modifier.padding(top = 24.dp))
             Card {
                 Question(R.string.ui_faq_not_found_q, R.string.ui_faq_not_found_a)
+                InsetDivider(14.dp)
+                Question(R.string.ui_faq_input_denied_q, R.string.ui_faq_input_denied_a)
                 InsetDivider(14.dp)
                 Question(R.string.ui_faq_reboot_q, R.string.ui_faq_reboot_a)
                 InsetDivider(14.dp)

@@ -97,7 +97,9 @@ class MainActivity : ComponentActivity() {
                     AccessContent(
                         controller, onPair = ::pair, onOpenPairingOptions = { push("pairing-options") },
                         onOpenWirelessDebugging = ::openWirelessDebugging, onOpenNetwork = { push("network-adb") },
-                        engineRunning = app.sessions.engineRunning, onBack = onBack,
+                        engineRunning = app.sessions.engineRunning,
+                        lastInputDenial = app.inputDiagnostics.lastDenial,
+                        onBack = onBack,
                         title = if (inSetup) "" else stringResource(R.string.ui_group_access),
                         doneLabel = stringResource(if (inSetup) R.string.ui_next else R.string.ui_done),
                         onDone = if (inSetup) ({ setupPage = 2 }) else pop,

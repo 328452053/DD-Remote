@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.ybblab.ddremote.engine.EngineMain.PROTOCOL_VERSION
 import com.ybblab.ddremote.engine.IRemoteEngine
 import com.ybblab.ddremote.engine.IRemoteEngineListener
 import com.ybblab.ddremote.engine.IRemoteTextInput
@@ -47,6 +48,11 @@ class EngineBridge(private val context: Context) {
         override fun commit(displayId: Int, uid: Int, packageName: String, text: String): Int {
             if (Binder.getCallingUid() != 2000) throw SecurityException("Caller is not the shell engine")
             return RemoteInputMethod.commit(displayId, uid, packageName, text)
+        }
+
+        override fun compose(displayId: Int, uid: Int, packageName: String, text: String): Int {
+            if (Binder.getCallingUid() != 2000) throw SecurityException("Caller is not the shell engine")
+            return RemoteInputMethod.compose(displayId, uid, packageName, text)
         }
     }
 
@@ -138,9 +144,6 @@ class EngineBridge(private val context: Context) {
     fun removeStateListener(listener: StateListener) { stateListeners.remove(listener) }
 
     fun call(command: JSONObject): Response {
-        when (command.optString("op")) {
-            "start", "display_health" -> command.put("remoteIme", RemoteInputMethod.selected(context))
-        }
         val text = command.toString()
         require(text.toByteArray(Charsets.UTF_8).size in 2..16_384)
         val remote = connectedEngine() ?: throw IOException("Virtual screen engine unavailable")
@@ -176,7 +179,6 @@ class EngineBridge(private val context: Context) {
     fun ready(): Boolean = connectedEngine() != null
 
     companion object {
-        const val PROTOCOL_VERSION = 18
         private const val MAX_FRAME = 512 * 1024
         private const val MAX_AUDIO_PACKET = 16 * 1024
         private const val ACTION = "com.ybblab.ddremote.action.ENGINE_READY"

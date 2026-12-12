@@ -75,12 +75,16 @@ fun SettingsScreen(
     )
     val connectionSummary = when {
         tailnet.status == TailnetState.Status.NEEDS_LOGIN -> stringResource(R.string.ui_tailnet_needs_login)
+        tailnet.status == TailnetState.Status.NEEDS_APPROVAL -> stringResource(R.string.ui_tailnet_needs_approval)
+        tailnet.status == TailnetState.Status.RUNNING && tailnet.tagged -> stringResource(R.string.ui_tailnet_tagged)
+        tailnet.status == TailnetState.Status.RUNNING && !tailnet.online -> stringResource(R.string.ui_tailnet_reconnecting)
         methodsOn.isEmpty() -> stringResource(R.string.ui_setup_connection_off)
         else -> methodsOn.joinToString(" · ")
     }
     val connectionDot = when {
+        tailnet.status == TailnetState.Status.NEEDS_LOGIN || tailnet.status == TailnetState.Status.NEEDS_APPROVAL -> StatusWarning
+        tailnet.status == TailnetState.Status.RUNNING && (tailnet.tagged || !tailnet.online) -> StatusWarning
         tailnet.status == TailnetState.Status.RUNNING || accountless.status == TailnetState.Status.RUNNING -> Ink.live
-        tailnet.status == TailnetState.Status.NEEDS_LOGIN -> StatusWarning
         else -> null
     }
     val currentLangTag = currentLanguageTag(context)
@@ -110,8 +114,6 @@ fun SettingsScreen(
                 SettingRow(RemoteIcons.Apps, stringResource(R.string.ui_apps_row), value = appsScope(app), onClick = onOpenApps)
                 SettingDivider()
                 SettingRow(RemoteIcons.Lock, stringResource(R.string.ui_password_title), value = passwordState(app), onClick = onOpenPassword)
-                SettingDivider()
-                RemoteKeyboardSetting()
             }
             GroupTitle(stringResource(R.string.ui_settings_group_general), Modifier.padding(top = 20.dp))
             Card {
@@ -187,8 +189,10 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
     val context = LocalContext.current
     val tailnet by app.tailnet.state.collectAsStateWithLifecycle()
     val lan by app.lan.state.collectAsStateWithLifecycle()
+    val remoteEnabled by app.sessions.enabled.collectAsStateWithLifecycle()
     var confirmSignOut by remember { mutableStateOf(false) }
     val tailnetRunning = tailnet.status == TailnetState.Status.RUNNING
+    val tailnetApproval = tailnet.status == TailnetState.Status.NEEDS_APPROVAL
     val loginUrl = tailnet.loginUrl.takeIf { tailnet.status == TailnetState.Status.NEEDS_LOGIN }
     val waiting = tailnet.status == TailnetState.Status.STARTING
 
@@ -227,7 +231,10 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                                 color = Ink.secondary, modifier = Modifier.padding(top = 2.dp))
                         }
                         when {
+                            tailnetRunning && tailnet.tagged -> StatusPill(stringResource(R.string.ui_tailnet_tagged), StatusWarning)
+                            tailnetRunning && !tailnet.online -> StatusPill(stringResource(R.string.ui_tailnet_reconnecting), StatusWarning)
                             tailnetRunning -> StatusPill(stringResource(R.string.ui_tailnet_signed_in), Ink.live)
+                            tailnetApproval -> StatusPill(stringResource(R.string.ui_tailnet_needs_approval), StatusWarning)
                             loginUrl != null -> StatusPill(stringResource(R.string.ui_tailnet_needs_login), StatusWarning)
                             waiting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Ink.secondary)
                             tailnet.status == TailnetState.Status.ERROR -> StatusPill(stringResource(R.string.ui_network_error_short), StatusError)
@@ -236,7 +243,7 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                     }
 
                     when {
-                        tailnetRunning -> {
+                        tailnetRunning || tailnetApproval -> {
                             InsetDivider(14.dp)
                             ListRow(
                                 title = stringResource(R.string.tailnet_sign_out),
@@ -251,7 +258,14 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                     }
                 }
             }
-            GroupFooter(stringResource(R.string.ui_network_tailnet_footer))
+            val tailnetWarning = when {
+                tailnetApproval -> R.string.ui_tailnet_approval_note
+                tailnetRunning && tailnet.tagged -> R.string.ui_tailnet_tagged_note
+                tailnetRunning && !tailnet.online -> R.string.ui_tailnet_reconnecting_note
+                tailnetRunning && !remoteEnabled -> R.string.ui_tailnet_remote_off_note
+                else -> null
+            }
+            GroupFooter(stringResource(tailnetWarning ?: R.string.ui_network_tailnet_footer), warning = tailnetWarning != null)
 
             // Read-only network & security posture panel
             GroupTitle(stringResource(R.string.ui_group_addresses), Modifier.padding(top = 24.dp))
@@ -263,6 +277,15 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                     hint = stringResource(R.string.ui_network_name_hint),
                     onCopy = { copy(context, deviceDisplayName, R.string.ui_copied) },
                 )
+                tailnet.accountSummary.takeIf { it.isNotEmpty() }?.let { account ->
+                    InfoPanelDivider()
+                    InfoSpecItem(
+                        label = stringResource(R.string.ui_network_tailnet_account),
+                        value = account,
+                        hint = stringResource(R.string.ui_network_tailnet_account_hint),
+                        onCopy = { copy(context, account, R.string.ui_copied) },
+                    )
+                }
                 tailnet.address?.let { address ->
                     InfoPanelDivider()
                     InfoSpecItem(

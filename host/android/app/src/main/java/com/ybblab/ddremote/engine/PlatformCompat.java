@@ -12,10 +12,9 @@ final class PlatformCompat {
     private static final int SUPPORTS_TOUCH = 1 << 6;
     private static final int DESTROY_CONTENT_ON_REMOVAL = 1 << 8;
     private static final int TRUSTED = 1 << 10;
-    private static final int OWN_DISPLAY_GROUP = 1 << 11;
+    static final int OWN_DISPLAY_GROUP = 1 << 11;
     private static final int ALWAYS_UNLOCKED = 1 << 12;
     private static final int OWN_FOCUS = 1 << 14;
-    private static final int STEAL_TOP_FOCUS_DISABLED = 1 << 16;
 
     static final String INPUT_INJECTION_DENIED = "INPUT_INJECTION_DENIED: enable USB debugging (security settings) or disable permission monitoring, then restart wireless debugging.";
 
@@ -25,17 +24,22 @@ final class PlatformCompat {
         return sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
     }
 
-    static int virtualDisplayFlags(int sdk, boolean remoteIme) {
+    static int virtualDisplayFlags(int sdk) {
         // OWN_CONTENT_ONLY blocks physical-screen mirroring; DESTROY_CONTENT_ON_REMOVAL keeps tasks from moving to display 0.
-        int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL;
-        if (sdk >= Build.VERSION_CODES.TIRAMISU) {
-            flags |= TRUSTED | OWN_DISPLAY_GROUP | ALWAYS_UNLOCKED;
-        }
-        if (hasOwnDisplayFocus(sdk)) {
-            flags |= OWN_FOCUS;
-            // Android only binds an IME to the globally focused display.
-            if (!remoteIme) flags |= STEAL_TOP_FOCUS_DISABLED;
-        }
+        // TRUSTED, OWN_DISPLAY_GROUP and ALWAYS_UNLOCKED keep the display running while the phone is locked.
+        int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC | OWN_CONTENT_ONLY | SUPPORTS_TOUCH
+                | DESTROY_CONTENT_ON_REMOVAL | TRUSTED | OWN_DISPLAY_GROUP | ALWAYS_UNLOCKED;
+        // Android binds a keyboard only to the globally focused display, so a tap here may take the focus.
+        if (hasOwnDisplayFocus(sdk)) flags |= OWN_FOCUS;
         return flags;
+    }
+
+    /**
+     * Flags for a VirtualDisplay hosted inside a VirtualDeviceManager VirtualDevice.
+     * Omits OWN_DISPLAY_GROUP so Android 17's LogicalDisplayMapper assigns the VirtualDevice's own
+     * non-default display group instead of falling back to Group 0 via DisplayGroupAllocator.
+     */
+    static int virtualDeviceDisplayFlags(int sdk) {
+        return virtualDisplayFlags(sdk) & ~OWN_DISPLAY_GROUP;
     }
 }

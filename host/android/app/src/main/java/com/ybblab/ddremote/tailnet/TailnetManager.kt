@@ -30,11 +30,21 @@ data class TailnetState(
     val loginUrl: String? = null,
     val addresses: List<String> = emptyList(),
     val dnsName: String = "",
+    val account: String = "",
+    val tailnet: String = "",
+    val online: Boolean = false,
+    val tagged: Boolean = false,
     val message: String = "",
     val connection: String? = null,
 ) {
-    enum class Status { OFF, UNAVAILABLE, STARTING, NEEDS_LOGIN, RUNNING, ERROR }
+    enum class Status { OFF, UNAVAILABLE, STARTING, NEEDS_LOGIN, NEEDS_APPROVAL, RUNNING, ERROR }
     val address: String? get() = addresses.firstOrNull { it.startsWith("100.") }
+    val accountSummary: String
+        get() = when {
+            account.isNotEmpty() && tailnet.isNotEmpty() && !account.equals(tailnet, ignoreCase = true) -> "$account · $tailnet"
+            account.isNotEmpty() -> account
+            else -> tailnet
+        }
 }
 
 /** Turns one line of the helper's output into the next state. Unknown or broken lines change nothing. */
@@ -43,6 +53,7 @@ internal fun TailnetState.after(line: String): TailnetState {
     return when (event.optString("type")) {
         "state" -> when (event.optString("state")) {
             "NeedsLogin" -> copy(status = TailnetState.Status.NEEDS_LOGIN, message = "")
+            "NeedsMachineAuth" -> copy(status = TailnetState.Status.NEEDS_APPROVAL, loginUrl = null, message = "")
             "Running" -> if (status == TailnetState.Status.RUNNING) this else copy(status = TailnetState.Status.STARTING, loginUrl = null)
             "Starting", "NoState" -> if (status == TailnetState.Status.RUNNING) this else copy(status = TailnetState.Status.STARTING)
             else -> this
@@ -55,8 +66,24 @@ internal fun TailnetState.after(line: String): TailnetState {
                 loginUrl = null,
                 addresses = List(ips?.length() ?: 0) { ips!!.getString(it) },
                 dnsName = event.optString("dns").trimEnd('.'),
+                account = event.optString("account").trim(),
+                tailnet = event.optString("tailnet").trim(),
+                online = if (event.has("online")) event.optBoolean("online", true) else true,
+                tagged = event.optBoolean("tagged", false),
                 message = "",
                 connection = event.optString("connection").takeIf { it.startsWith("tc") },
+            )
+        }
+        "status" -> {
+            if (status != TailnetState.Status.RUNNING) return this
+            val ips = event.optJSONArray("ips")
+            copy(
+                addresses = if (ips != null) List(ips.length()) { ips.getString(it) } else addresses,
+                dnsName = event.optString("dns").trimEnd('.').ifEmpty { dnsName },
+                account = event.optString("account").trim().ifEmpty { account },
+                tailnet = event.optString("tailnet").trim().ifEmpty { tailnet },
+                online = if (event.has("online")) event.optBoolean("online", online) else online,
+                tagged = if (event.has("tagged")) event.optBoolean("tagged", tagged) else tagged,
             )
         }
         "error" -> copy(status = TailnetState.Status.ERROR, message = event.optString("message").take(200))
@@ -83,7 +110,7 @@ class TailnetManager(
     val state: StateFlow<TailnetState> = _state.asStateFlow()
     internal val invitations = TailcatInvitations()
     private val invitationClock = Handler(Looper.getMainLooper())
-    private val expireInvitation = Runnable { cancelPairingInvitation() }
+    private val expireInvitation = Runnable { cancelPairingInvitation(expired = true) }
     @Volatile private var process: Process? = null
     @Volatile private var wanted = false
     private var nextStartAt = 0L
@@ -176,10 +203,17 @@ class TailnetManager(
             }
         }
         thread(name = "tailnet-reader", isDaemon = true) {
+            var rebinding = false
             try {
                 child.inputStream.bufferedReader().forEachLine { line ->
                     synchronized(this) {
                         if (process !== child) return@forEachLine
+                        if (accountless && line.contains("\"rebind\"") &&
+                            runCatching { JSONObject(line).optString("type") }.getOrNull() == "rebind"
+                        ) {
+                            rebinding = true
+                            return@forEachLine
+                        }
                         if (accountless && line.contains("\"invite_")) {
                             val event = runCatching { JSONObject(line) }.getOrNull()
                             when (event?.optString("type")) {
@@ -195,15 +229,17 @@ class TailnetManager(
             } catch (error: Exception) {
                 if (process === child) Log.w(TAG, "could not read from the helper", error)
             }
+            val restartDelay = if (rebinding) 0L else RESTART_DELAY_MS
             synchronized(this) {
                 if (process !== child) return@thread
                 child.destroy()
                 process = null
                 invitations.cancel(TailcatInvitations.Phase.UNAVAILABLE)
-                nextStartAt = SystemClock.elapsedRealtime() + RESTART_DELAY_MS
-                _state.value = TailnetState(TailnetState.Status.ERROR, message = "stopped")
+                nextStartAt = SystemClock.elapsedRealtime() + restartDelay
+                _state.value = if (rebinding) TailnetState(TailnetState.Status.STARTING)
+                else TailnetState(TailnetState.Status.ERROR, message = "stopped")
             }
-            Thread.sleep(RESTART_DELAY_MS)
+            if (restartDelay > 0) Thread.sleep(restartDelay)
             maintainConnection(localServer)
         }
     }
@@ -226,14 +262,19 @@ class TailnetManager(
     }
 
     @Synchronized
-    internal fun cancelPairingInvitation(keepReceipt: Boolean = false) {
-        if (keepReceipt && invitations.view.value.phase == TailcatInvitations.Phase.COMPLETE) {
+    internal fun cancelPairingInvitation(keepReceipt: Boolean = false, expired: Boolean = false) {
+        val phase = invitations.view.value.phase
+        if (keepReceipt && phase == TailcatInvitations.Phase.COMPLETE) {
             // Stop the ephemeral WireGuard pairing listener immediately once pairing succeeded, while keeping UI receipt briefly.
             if (accountless) tellHelper(JSONObject().put("cmd", "cancel_invite").toString())
             return
         }
         invitationClock.removeCallbacks(expireInvitation)
-        invitations.cancel()
+        invitations.cancel(if (expired) when (phase) {
+            TailcatInvitations.Phase.COMPLETE -> TailcatInvitations.Phase.IDLE
+            TailcatInvitations.Phase.UNAVAILABLE -> phase
+            else -> TailcatInvitations.Phase.EXPIRED
+        } else TailcatInvitations.Phase.IDLE)
         if (accountless) tellHelper(JSONObject().put("cmd", "cancel_invite").toString())
     }
 

@@ -31,13 +31,13 @@ import java.util.Set;
  * and hands its protected Binder to the owning app only after verifying package identity.
  */
 public final class EngineMain {
-    static final int PROTOCOL_VERSION = 18;
+    public static final int PROTOCOL_VERSION = 21;
     private static final int MAX_FRAME = 512 * 1024;
     private static final int DEFAULT_WIDTH = 720, DEFAULT_HEIGHT = 1280, DEFAULT_DENSITY = 320;
     private static final int MIN_SIDE = 360, MAX_SIDE = 3840, MAX_PIXELS = 4_700_000;
     private static final String PACKAGE = "com.ybblab.ddremote";
     private static final String ACTION = "com.ybblab.ddremote.action.ENGINE_READY";
-    private static final File DIRECTORY = new File("/data/local/tmp/com.ybblab.ddremote");
+    static final File DIRECTORY = new File("/data/local/tmp/com.ybblab.ddremote");
     private static final Set<Integer> ALLOWED_KEYS = new HashSet<>(Arrays.asList(
             KeyEvent.KEYCODE_HOME,
             KeyEvent.KEYCODE_BACK,
@@ -84,6 +84,8 @@ public final class EngineMain {
         }
         Looper.prepareMainLooper();
         VirtualDisplayController controller = new VirtualDisplayController();
+        // An engine that stopped without cleaning up may have left the DD-Remote keyboard selected.
+        controller.releaseKeyboardLater();
         Context context = controller.resolveContext();
         PackageInfo installed = context.getPackageManager().getPackageInfo(PACKAGE, 0);
         if (installed.applicationInfo == null || installed.applicationInfo.uid != appUid ||
@@ -361,8 +363,42 @@ public final class EngineMain {
             }
         }
 
+        /** Input commands. They keep their own order but never wait behind a launch, an encoder restart or similar. */
+        private static final Set<String> INPUT_OPS = new HashSet<>(Arrays.asList(
+                "touch", "tap", "swipe", "scroll", "key", "keyev", "text", "compose"));
+        private final Object inputGate = new Object();
+        /** The frame already captured is read without the main lock: it must not wait for the encoder to start. */
+        private final Object frameGate = new Object();
+
         @Override
-        public synchronized Bundle execute(String raw) {
+        public Bundle execute(String raw) {
+            checkOwner();
+            String op = raw != null && raw.length() <= 16384 ? opOf(raw) : "";
+            if (INPUT_OPS.contains(op)) {
+                synchronized (inputGate) {
+                    return executeLocked(raw);
+                }
+            }
+            if ("frame".equals(op) && raw.contains("\"captured\":true")) {
+                synchronized (frameGate) {
+                    return executeLocked(raw);
+                }
+            }
+            synchronized (this) {
+                return executeLocked(raw);
+            }
+        }
+
+        private static String opOf(String raw) {
+            try {
+                JSONObject command = new JSONObject(raw);
+                return command.optString("op");
+            } catch (Exception error) {
+                return "";
+            }
+        }
+
+        private Bundle executeLocked(String raw) {
             checkOwner();
             if (raw == null || raw.length() > 16384) {
                 throw new IllegalArgumentException("invalid command");
@@ -398,6 +434,7 @@ public final class EngineMain {
         void shutdown(int exitCode) {
             running = false;
             audio.close();
+            controller.releaseKeyboard();
             controller.shutdown();
             Runnable cleanup = onCleanup;
             if (cleanup != null) cleanup.run();
@@ -471,7 +508,7 @@ public final class EngineMain {
                 return new Reply(result, null);
             }
             case "display_health": {
-                result.put("ok", controller.hasImeMode(request.optBoolean("remoteIme")) && controller.maintainDisplay());
+                result.put("ok", controller.maintainDisplay());
                 return new Reply(result, null);
             }
             case "status": {
@@ -495,8 +532,7 @@ public final class EngineMain {
                 boolean own = request.has("width") && request.has("height");
                 int w = own ? request.getInt("width") : nativeScreen[0], h = own ? request.getInt("height") : nativeScreen[1];
                 checkDisplaySize(w, h);
-                boolean started = controller.start(w, h, own ? densityFor(request, w, h) : nativeScreen[2],
-                        request.optBoolean("remoteIme"));
+                boolean started = controller.start(w, h, own ? densityFor(request, w, h) : nativeScreen[2]);
                 controller.setStreamQuality(60, 0, request.optInt("scale", 800));
                 id = controller.getDisplayId();
                 result.put("ok", started && id > 0)
@@ -556,7 +592,7 @@ public final class EngineMain {
             }
             case "frame": {
                 if (id <= 0) throw new IllegalStateException("virtual display unavailable");
-                Bundle frame = controller.capturePreviewFrame();
+                Bundle frame = request.optBoolean("captured") ? controller.capturedFrame() : controller.capturePreviewFrame();
                 byte[] jpeg = frame == null ? null : frame.getByteArray("jpeg");
                 if (jpeg == null) throw new IllegalStateException("frame not ready");
                 result.put("frameAt", frame.getLong("frameAtMs")).put("width", controller.getWidth()).put("height", controller.getHeight());
@@ -657,8 +693,29 @@ public final class EngineMain {
                 if (!ok) result.put("error", controller.getLastError());
                 return new Reply(result, null);
             }
+            case "compose": {
+                String text = request.getString("text");
+                if (text.length() > 1024) throw new IllegalArgumentException("text too long");
+                boolean ok = controller.compose(text, textInput);
+                result.put("ok", ok);
+                if (!ok) result.put("error", controller.getLastError());
+                return new Reply(result, null);
+            }
+            case "select_keyboard": {
+                controller.selectKeyboardLater();
+                result.put("ok", true);
+                return new Reply(result, null);
+            }
+            case "release_keyboard": {
+                // In order with selecting it, off this thread: the next session does not wait for it.
+                controller.releaseKeyboardLater();
+                result.put("ok", true);
+                return new Reply(result, null);
+            }
             case "release_display": {
                 audio.close();
+                // Before the display goes: Android must not start a keyboard for a display it has just removed.
+                controller.releaseKeyboard();
                 boolean ok = controller.shutdown();
                 result.put("ok", ok).put("display", controller.getDisplayId());
                 return new Reply(result, null);

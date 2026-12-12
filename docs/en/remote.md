@@ -25,6 +25,14 @@ Remote control has an explicit Home switch and displays the live session duratio
   code or enter the six-digit pairing code on the controller. With manual entry, confirm the verification
   code shown on both screens before the controller sends the one-time pairing code. Local WebRTC falls back to the same local TLS connection.
 
+### Typing
+
+The host requires Android 13 or later. Text typed on the controller reaches the phone's cursor through
+DD-Remote's own keyboard: text still being composed, such as pinyin, shows in the phone's field as it
+changes, and finished Chinese, English, emoji and pasted long text are written in order, as if typed on
+the phone. The engine switches to this keyboard when a remote session starts and switches back to the
+owner's keyboard when it ends, or as soon as the owner types on the phone's own screen.
+
 ### Tailcat (no sign-in)
 
 On Android, open Add device, select No sign-in, and create a one-time Tailcat invitation. The controller can scan

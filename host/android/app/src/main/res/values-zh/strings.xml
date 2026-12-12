@@ -1,9 +1,6 @@
 <resources>
     <string name="remote_input_name">DD远程键盘</string>
     <string name="remote_input_change_keyboard">切回原来的键盘</string>
-    <string name="remote_input_selected">已选用</string>
-    <string name="remote_input_select">请选择键盘</string>
-    <string name="remote_input_disabled">未启用</string>
     <string name="app_name">DD远程</string>
     <string name="tailnet_sign_out">退出 Tailscale 登录</string>
     <string name="tailnet_sign_out_note">这台 Android 设备会退出当前的 Tailscale 账号。退出后，要用和其他设备相同的账号重新登录，才能互相找到。</string>

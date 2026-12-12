@@ -56,6 +56,7 @@ class RemoteApp : Application(), AdbPairingHost {
         private set
     lateinit var sessions: Sessions
         private set
+    val inputDiagnostics = InputDiagnostics()
     private val uiPrefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
 
     /** The guided setup was finished once; later the app opens on its home page. */

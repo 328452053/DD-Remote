@@ -77,13 +77,12 @@ body{background:var(--canvas);color:var(--ink);font:13.5px/19px var(--sans);-web
 
 /* Add device: stays on the shared light canvas with soft-shadow white cards, matching settings and home. */
 .add-page{flex:1;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom,0px)}
-.add-page .pair-nav{padding:0 0 12px}
-@container settings (max-width:280px){
-  .add-page .pair-nav:has(> .nav-back:not([hidden])){grid-template-columns:minmax(56px,1fr) minmax(0,max-content) minmax(56px,1fr)}
-  .add-page .pair-nav:has(> .nav-back:not([hidden])) .settings-title{grid-area:1/2}
-}
+.add-page .pair-nav{padding:0 0 12px;grid-template-columns:minmax(52px,1fr) minmax(0,max-content) minmax(52px,1fr)}
+.add-page .pair-nav .settings-title{white-space:normal}
 .add-page .card{border-radius:16px;box-shadow:var(--card-shadow)}
 .pair-page{display:flex;flex-direction:column;gap:14px;animation:sub-in .14s ease-out}
+.pair-flow,#pair-code-page{flex:1;display:flex;flex-direction:column;gap:14px}
+.pair-flow-body{margin-block:auto}
 .pair-section{display:flex;flex-direction:column}
 #pair-choice .pair-section{margin-top:8px}
 .add-page .g-title{padding:0 4px 8px 14px}
@@ -98,6 +97,7 @@ body{background:var(--canvas);color:var(--ink);font:13.5px/19px var(--sans);-web
 .desktop .add-page .pair-tile svg{width:16px;height:16px}
 .add-page .pair-action .text{gap:2px}
 .add-page .pair-action .text .t-body{font-weight:var(--w-medium);letter-spacing:-.005em}
+.add-page .pair-action .text .t-body,.add-page .pair-action .text .t-small{white-space:normal}
 .add-page .pair-action .chev{width:14px;height:14px;stroke-width:1.8}
 .add-page .choices .row{min-height:52px;padding:10px 14px}
 .desktop .add-page .choices .row{min-height:48px;padding:9px 14px}
@@ -157,7 +157,9 @@ body{background:var(--canvas);color:var(--ink);font:13.5px/19px var(--sans);-web
 .add-page .pair-code-panel{width:100%;margin-top:4px;background:var(--fill);border-radius:12px}
 .add-page .pair-code-panel .info-item{align-items:center;padding:12px 14px;gap:4px}
 .pair-verification-code{font-family:var(--mono);font-size:21px;line-height:28px;font-weight:var(--w-semi);
-  letter-spacing:.08em;color:var(--ink);font-variant-numeric:tabular-nums;-webkit-user-select:text;user-select:text}
+  letter-spacing:.08em;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+#pair-cat-wait-page .pair-hero{gap:14px}
+#pair-cat-wait-pill{white-space:normal}
 
 .pair-account-card{display:flex;flex-direction:column;gap:12px;padding:18px 16px}
 .pair-account-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -230,8 +232,8 @@ body{background:var(--canvas);color:var(--ink);font:13.5px/19px var(--sans);-web
   font:var(--ui-support)/1.5 var(--mono);color:var(--ink);white-space:pre-wrap;word-break:break-word;-webkit-user-select:text;user-select:text}
 
 /* ---- remote screen host & dialing overlay ---- */
-.remote{position:fixed;inset:0;background:var(--canvas)}
-.remote iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--canvas)}
+.remote{position:fixed;top:0;right:0;bottom:0;left:0;background:var(--canvas)}
+.remote iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0;background:var(--canvas)}
 .dial{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;background:var(--canvas)}
 .dial-box{width:min(316px,100%);display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px}
 .dial-box .spinner,.dial-box .tile.lg{margin-bottom:8px}

@@ -95,10 +95,16 @@ func runAccountless(scanner *bufio.Scanner, dir, target, port, initialInterface 
 				}
 				keys = next
 			case "network":
+				if cmd.DefaultInterface == "" {
+					// Android can briefly report no default route during a handoff. The next available route
+					// tells us whether to rebind, without interrupting a tunnel that can still recover in place.
+					continue
+				}
 				current, err := os.ReadFile(path)
 				if cmd.DefaultInterface != initialInterface || (err == nil && routeChanged(initial, current, initialInterface)) {
 					// Android's Go network monitor may miss the default-network change.
 					// Restart with the same identity and refresh the UDP sockets and relay connection.
+					emit(map[string]any{"type": "rebind"})
 					return
 				}
 			}

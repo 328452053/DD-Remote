@@ -3,11 +3,7 @@
 
 package com.ybblab.ddremote;
 
-import android.content.ComponentName;
-import android.content.Context;
-import android.content.Intent;
 import android.inputmethodservice.InputMethodService;
-import android.provider.Settings;
 import android.view.Display;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -19,7 +15,12 @@ import android.widget.Button;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 
-/** Commits controller text only through a system-created connection on the DD-Remote display. */
+/**
+ * The keyboard of the DD-Remote display. The engine selects it while a controller is connected; it draws nothing
+ * there and types what the controller's own input method produces, composing text included, into the focused editor
+ * through the connection Android gives every keyboard. When the owner types on the phone itself, it hands the phone
+ * back to the owner's keyboard.
+ */
 public final class RemoteInputMethod extends InputMethodService {
     public static final int NO_TARGET = 0;
     public static final int COMMITTED = 1;
@@ -42,35 +43,27 @@ public final class RemoteInputMethod extends InputMethodService {
         showListeners.remove(listener);
     }
 
-    private static ComponentName component() {
-        return new ComponentName(RemoteInputMethod.class.getPackageName(), RemoteInputMethod.class.getName());
-    }
-
-    public static boolean selected(Context context) {
-        String selected = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
-        return component().equals(selected == null ? null : ComponentName.unflattenFromString(selected));
-    }
-
-    public static boolean enabled(Context context) {
-        return context.getSystemService(InputMethodManager.class).getEnabledInputMethodList().stream()
-                .anyMatch(info -> component().equals(info.getComponent()));
-    }
-
-    public static void openSettings(Context context) {
-        if (enabled(context)) {
-            context.getSystemService(InputMethodManager.class).showInputMethodPicker();
-        } else {
-            context.startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS));
-        }
-    }
-
     // Called from the Binder thread. The captured connection belongs to one input session; a stale
     // session is invalidated by Android and must never be retried against a newly focused editor.
-    static int commit(int displayId, int uid, String packageName, String text) {
+    private static Target targetFor(int displayId, int uid, String packageName) {
         Target current = target;
         if (displayId <= Display.DEFAULT_DISPLAY || current == null || current.displayId() != displayId
-                || current.uid() != uid || !packageName.equals(current.packageName())) return NO_TARGET;
+                || current.uid() != uid || !packageName.equals(current.packageName())) return null;
+        return current;
+    }
+
+    /** Commits finished text at the cursor, replacing any text still being composed. */
+    static int commit(int displayId, int uid, String packageName, String text) {
+        Target current = targetFor(displayId, uid, packageName);
+        if (current == null) return NO_TARGET;
         return current.connection().commitText(text, 1) ? COMMITTED : REJECTED;
+    }
+
+    /** Shows the text the controller's input method is composing; empty text removes it. */
+    static int compose(int displayId, int uid, String packageName, String text) {
+        Target current = targetFor(displayId, uid, packageName);
+        if (current == null) return NO_TARGET;
+        return current.connection().setComposingText(text, 1) ? COMMITTED : REJECTED;
     }
 
     @Override
@@ -113,6 +106,8 @@ public final class RemoteInputMethod extends InputMethodService {
     public boolean onShowInputRequested(int flags, boolean configChange) {
         Display display = getDisplay();
         if (display == null || display.getDisplayId() == Display.DEFAULT_DISPLAY) {
+            // The owner is typing on the phone: give them their own keyboard back.
+            if (!configChange && switchToPreviousInputMethod()) return false;
             return super.onShowInputRequested(flags, configChange);
         }
         Target current = target;
@@ -129,6 +124,7 @@ public final class RemoteInputMethod extends InputMethodService {
 
     @Override
     public View onCreateInputView() {
+        // Shown only when Android has no previous keyboard to return to.
         Button change = new Button(this);
         change.setText(R.string.remote_input_change_keyboard);
         change.setOnClickListener(v -> {

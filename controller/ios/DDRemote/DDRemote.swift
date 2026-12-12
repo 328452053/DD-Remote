@@ -4,6 +4,7 @@
 import Darwin
 import Ddcore
 import LocalAuthentication
+import Network
 import Security
 import UIKit
 import WebKit
@@ -93,6 +94,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
     private var web: WKWebView!
     private let host = CoreHost()
     private let worker = DispatchQueue(label: "ddremote.core")
+    /// iOS tells the core nothing when the phone moves to another network; this watches for it.
+    private let pathMonitor = NWPathMonitor()
+    private let networkQueue = DispatchQueue(label: "ddremote.network")
+    private var networkInterface = ""
     private var shellURL: URL?
     private var tunnelPort: Int?
     private var lanBrowser: NetServiceBrowser?
@@ -210,6 +215,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
     override func viewDidLoad() {
         super.viewDidLoad()
         host.onRestart = { [weak self] in self?.startCore() }
+        watchNetwork()
         startCore()
     }
 
@@ -267,6 +273,16 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
     private var updatesDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("updates", isDirectory: true)
+    }
+
+    /// Names the interface iOS now sends traffic through, so the core moves its connections to it at once.
+    private func watchNetwork() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let name = path.status == .satisfied ? (path.availableInterfaces.first?.name ?? "") : ""
+            self?.networkInterface = name
+            DdcoreSetNetwork("", name)
+        }
+        pathMonitor.start(queue: networkQueue)
     }
 
     private func startCore() {
@@ -327,6 +343,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
 
     /// Reopen the event stream after WebKit has been suspended, including while Safari completed sign-in.
     func didBecomeActive() {
+        // The network may have changed while iOS kept the app suspended.
+        networkQueue.async { [weak self] in
+            guard let self else { return }
+            DdcoreSetNetwork("", self.networkInterface)
+        }
         guard let url = shellURL, let port = url.port else { return }
         var components = URLComponents()
         components.scheme = "http"

@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,6 +29,7 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/envknob"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/netns"
 	"tailscale.com/tsnet"
@@ -176,20 +178,14 @@ func main() {
 		emit(map[string]any{"type": "error", "message": err.Error()})
 		os.Exit(1)
 	}
-	var ips []string
-	for _, ip := range st.TailscaleIPs {
-		ips = append(ips, ip.String())
-	}
-	dns := ""
-	if st.Self != nil {
-		dns = st.Self.DNSName
-	}
 	listener, err := s.Listen("tcp", ":"+*port)
 	if err != nil {
 		emit(map[string]any{"type": "error", "message": err.Error()})
 		os.Exit(1)
 	}
-	emit(map[string]any{"type": "up", "ips": ips, "dns": dns, "port": *port})
+	initial := summarizeStatus(st)
+	emit(initial.event("up", *port))
+	go watchStatus(lc, initial, *port)
 
 	connections := make(chan struct{}, 64)
 	for {
@@ -360,4 +356,87 @@ func readInterfaces(path string) ([]netmon.Interface, error) {
 		})
 	}
 	return list, nil
+}
+
+type tailnetSummary struct {
+	ips     []string
+	dns     string
+	account string
+	tailnet string
+	online  bool
+	tagged  bool
+}
+
+func summarizeStatus(st *ipnstate.Status) tailnetSummary {
+	var sum tailnetSummary
+	if st == nil {
+		return sum
+	}
+	for _, ip := range st.TailscaleIPs {
+		sum.ips = append(sum.ips, ip.String())
+	}
+	if st.Self != nil {
+		sum.dns = strings.TrimSuffix(st.Self.DNSName, ".")
+		sum.online = st.Self.Online
+		sum.tagged = st.Self.Tags != nil && st.Self.Tags.Len() > 0
+		if profile, ok := st.User[st.Self.UserID]; ok {
+			sum.account = strings.TrimSpace(profile.LoginName)
+			if sum.account == "" {
+				sum.account = strings.TrimSpace(profile.DisplayName)
+			}
+		}
+	}
+	if st.CurrentTailnet != nil {
+		sum.tailnet = strings.TrimSpace(st.CurrentTailnet.MagicDNSSuffix)
+		if sum.tailnet == "" {
+			sum.tailnet = strings.TrimSpace(st.CurrentTailnet.Name)
+		}
+	}
+	return sum
+}
+
+func (s tailnetSummary) equal(other tailnetSummary) bool {
+	return s.dns == other.dns &&
+		s.account == other.account &&
+		s.tailnet == other.tailnet &&
+		s.online == other.online &&
+		s.tagged == other.tagged &&
+		slices.Equal(s.ips, other.ips)
+}
+
+func (s tailnetSummary) event(kind, port string) map[string]any {
+	ev := map[string]any{
+		"type":    kind,
+		"ips":     s.ips,
+		"dns":     s.dns,
+		"online":  s.online,
+		"account": s.account,
+		"tailnet": s.tailnet,
+		"tagged":  s.tagged,
+	}
+	if port != "" {
+		ev["port"] = port
+	}
+	return ev
+}
+
+const statusPollInterval = 4 * time.Second
+
+func watchStatus(lc *local.Client, last tailnetSummary, port string) {
+	tick := time.NewTicker(statusPollInterval)
+	defer tick.Stop()
+	for range tick.C {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		st, err := lc.StatusWithoutPeers(ctx)
+		cancel()
+		if err != nil || st == nil {
+			continue
+		}
+		next := summarizeStatus(st)
+		if next.equal(last) {
+			continue
+		}
+		last = next
+		emit(next.event("status", port))
+	}
 }

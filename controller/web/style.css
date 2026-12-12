@@ -10,11 +10,15 @@ body{background:var(--canvas);color:var(--ink);font:13.5px/19px var(--sans);over
 button,input{font:inherit;color:inherit}
 button{cursor:pointer}
 [hidden]{display:none!important}
-:root{--pad:16px;--bar:52px;--safe-top:0px;--safe-right:0px;--safe-bottom:0px;--safe-left:0px;
+:root{--viewport-height:100vh;--pad:16px;--bar:52px;--safe-top:0px;--safe-right:0px;--safe-bottom:0px;--safe-left:0px;
   --bar-bottom:var(--safe-bottom);--bar-height:calc(var(--bar) + var(--bar-bottom))}
 :root.embedded{--pad:0px}
+@supports (height:100dvh){
+  :root:not(.embedded){--viewport-height:100dvh}
+}
 
-.app{height:100dvh;display:grid;place-items:center}
+.app{height:var(--viewport-height);display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center}
+:root.embedded .app{height:100%}
 
 /* ---- pairing & access lock ---- */
 .pair{width:min(360px,calc(100vw - 32px));padding:26px 22px 18px;border-radius:var(--r-card);background:var(--card);
@@ -81,16 +85,20 @@ button{cursor:pointer}
 .auth-switch{color:var(--ink2)}
 
 /* ---- the phone fills the window, with a sculpted frosted bar under it ---- */
-.workspace{position:relative;width:100%;height:100dvh;display:flex;flex-direction:column}
-.stage{flex:1;min-height:0;padding:var(--pad) var(--pad) 0;container-type:size;display:grid;place-items:center}
-.screen{--screen-ar:9/20;--ar:.45;position:relative;width:min(100cqw,calc(100cqh * var(--ar)));aspect-ratio:var(--screen-ar);
-  border-radius:clamp(10px,2.6cqmin,26px);overflow:hidden;background:#000;outline:none;touch-action:none;cursor:default}
+/* The viewport always reserves one row for the controls, including before native insets arrive. */
+.workspace{position:relative;width:100%;height:100%;display:grid;
+  grid-template:minmax(0,1fr) var(--bar-height)/minmax(0,1fr)}
+.stage{grid-row:1;min-height:0;min-width:0;display:flex;align-items:center;justify-content:center;container-type:size;
+  margin:calc(var(--pad) + var(--safe-top)) calc(var(--pad) + var(--safe-right)) 0 calc(var(--pad) + var(--safe-left))}
+.screen{--ar:.45;position:relative;
+  width:min(100%,max(0px,calc((var(--viewport-height) - var(--bar-height) - var(--pad) - var(--safe-top)) * var(--ar))));
+  height:min(100%,max(0px,calc((100vw - 2 * var(--pad) - var(--safe-left) - var(--safe-right)) / var(--ar))));
+  border-radius:16px;border-radius:clamp(10px,2.6cqmin,26px);overflow:hidden;background:#000;outline:none;touch-action:none;cursor:default}
 :root.embedded .screen{border-radius:0}
 :root:not(.embedded) .screen{box-shadow:0 20px 52px -12px rgba(15,23,42,.24),0 0 0 .5px rgba(15,23,42,.08)}
-.screen canvas,.screen img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;display:block}
+.screen canvas,.screen img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:fill;display:block}
 .session-chrome{display:none}
-:root.mobile-edge .app,:root.mobile-edge .workspace{height:100%}
-:root.mobile-edge .session-chrome{position:absolute;inset:0;display:block;pointer-events:none}
+:root.mobile-edge .session-chrome{position:absolute;top:0;right:0;bottom:0;left:0;display:block;pointer-events:none}
 /* Paint backgrounds under the system bars and keep the picture inside the safe area. */
 .session-edge{position:absolute;left:0;right:0;background:#000}
 .session-edge.top{top:0;height:var(--safe-top)}
@@ -103,9 +111,8 @@ button{cursor:pointer}
 /* Match the system icons as soon as a light sheet opens, including during its entrance animation. */
 .workspace:has(> .sheet:not([hidden]),> .screen-lock:not([hidden])) .session-chrome::before{
   content:"";position:absolute;inset:0 0 auto;height:var(--safe-top);z-index:1;background:var(--canvas)}
-:root.mobile-edge .stage{position:absolute;inset:var(--safe-top) var(--safe-right) var(--bar-height) var(--safe-left);padding:0}
 :root.mobile-edge .workspace.ime-visible .stage{transform:translateY(calc(-1 * var(--keyboard-pan,0px)));clip-path:inset(var(--keyboard-pan,0px) 0 0)}
-:root.mobile-edge .screen{width:100%;height:100%;aspect-ratio:auto;background:transparent}
+:root.mobile-edge .screen{width:100%;height:100%;background:transparent}
 :root.mobile-edge #video-canvas{object-fit:contain}
 :root.mobile-edge .home-active #video-canvas{visibility:hidden}
 .ime-input{position:absolute;z-index:1;left:var(--ime-x,50%);top:var(--ime-y,50%);width:2px;height:20px;transform:translateY(-50%);
@@ -124,7 +131,7 @@ button{cursor:pointer}
 .edge-hint.left{left:4px}.edge-hint.right{right:4px}
 
 /* ---- bottom bar: connection status, device navigation, and session tools ---- */
-.navbar{flex:none;height:var(--bar-height);display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);
+.navbar{grid-row:2;position:relative;min-width:0;height:var(--bar-height);display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);
   grid-template-areas:"status navigation actions";align-items:center;gap:12px;
   padding:0 max(12px,var(--safe-right)) var(--bar-bottom) max(12px,var(--safe-left));background:var(--bar-bg);border-top:.5px solid var(--line);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
 .nav-side{display:flex;align-items:center;min-width:0}
@@ -197,7 +204,6 @@ button{cursor:pointer}
 :root.touch.ios-app{--bar:50px;--bar-bottom:min(var(--safe-bottom),12px)}
 :root.touch .navbar{background:#000;border-top:0;backdrop-filter:none;-webkit-backdrop-filter:none;color:#fff;
   padding-left:max(16px,var(--safe-left));padding-right:max(16px,var(--safe-right))}
-:root.mobile-edge .navbar{position:absolute;inset:auto 0 0}
 :root.touch.ios-app.mobile-edge .navbar{background:transparent}
 /* A screen with rounded corners (one that has a Home indicator) curves away under the bar's ends: keep them clear. */
 :root.touch.embedded .navbar{padding-left:max(16px,var(--safe-left),calc(var(--safe-bottom) * .7));

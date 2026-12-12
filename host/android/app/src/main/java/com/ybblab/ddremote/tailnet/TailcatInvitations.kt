@@ -15,7 +15,7 @@ internal class TailcatInvitations(
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val random: SecureRandom = SecureRandom(),
 ) {
-    enum class Phase { IDLE, STARTING, READY, PENDING, APPROVED, COMPLETE, UNAVAILABLE }
+    enum class Phase { IDLE, STARTING, READY, PENDING, APPROVED, COMPLETE, UNAVAILABLE, EXPIRED }
     data class View(
         val phase: Phase = Phase.IDLE,
         val invitation: String = "",

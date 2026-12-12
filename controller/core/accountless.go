@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tailscale/tailcat"
@@ -25,7 +26,9 @@ var accountlessPrefix = netip.MustParsePrefix("fd58:2f32:835b:4ff2::/64")
 
 func accountlessID(pin string) netip.Addr {
 	addr := accountlessPrefix.Addr().As16()
-	_, _ = hex.Decode(addr[8:], []byte(pin[:16]))
+	if len(pin) >= 16 {
+		_, _ = hex.Decode(addr[8:], []byte(pin[:16]))
+	}
 	return netip.AddrFrom16(addr)
 }
 
@@ -35,13 +38,37 @@ type accountlessPeer struct {
 	Key   key.NodePrivate
 }
 
+type accountlessClient struct {
+	*tailcat.Client
+	lastReceived atomic.Int64
+}
+
+func (c *accountlessClient) received() { c.lastReceived.Store(time.Now().UnixNano()) }
+
+func (c *accountlessClient) recentlyReceived() bool {
+	return time.Since(time.Unix(0, c.lastReceived.Load())) < 10*time.Second
+}
+
+type accountlessConn struct {
+	net.Conn
+	client *accountlessClient
+}
+
+func (c *accountlessConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.client.received()
+	}
+	return n, err
+}
+
 type accountlessStore struct {
 	hub     *hub
 	mu      sync.Mutex
 	file    string
 	box     *sealBox
 	peers   map[string]accountlessPeer
-	clients map[string]*tailcat.Client
+	clients map[string]*accountlessClient
 	misses  map[string]int // Failed presence checks in a row of the current client.
 	closed  bool
 }
@@ -56,7 +83,7 @@ func openAccountlessStore(dir string, secret []byte, hub *hub) (*accountlessStor
 		return nil, err
 	}
 	s := &accountlessStore{hub: hub, file: filepath.Join(dir, "accountless.sealed"), box: box,
-		peers: map[string]accountlessPeer{}, clients: map[string]*tailcat.Client{},
+		peers: map[string]accountlessPeer{}, clients: map[string]*accountlessClient{},
 		misses: map[string]int{}}
 	data, err := os.ReadFile(s.file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -104,7 +131,7 @@ func (s *accountlessStore) put(id string, peer accountlessPeer) error {
 	return nil
 }
 
-func (s *accountlessStore) client(id string) (*tailcat.Client, error) {
+func (s *accountlessStore) client(id string) (*accountlessClient, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	peer, ok := s.peers[id]
@@ -113,7 +140,7 @@ func (s *accountlessStore) client(id string) (*tailcat.Client, error) {
 	}
 	client := s.clients[id]
 	if client == nil {
-		client = &tailcat.Client{Server: peer.Addr, Key: peer.Key, Logf: func(string, ...any) {}}
+		client = &accountlessClient{Client: &tailcat.Client{Server: peer.Addr, Key: peer.Key, Logf: func(string, ...any) {}}}
 		s.clients[id] = client
 		delete(s.misses, id)
 	}
@@ -126,7 +153,8 @@ func (s *accountlessStore) resetClients(stop bool) {
 		s.closed = true
 	}
 	clients := s.clients
-	s.clients = make(map[string]*tailcat.Client)
+	s.clients = make(map[string]*accountlessClient)
+	clear(s.misses)
 	for id := range clients {
 		s.hub.setTailcatPath(id, "")
 	}
@@ -141,19 +169,19 @@ func (s *accountlessStore) dial(ctx context.Context, id string, port uint16) (ne
 	if err != nil {
 		return nil, err
 	}
+	// Reannounce the peer after an idle period in case the phone restarted with the same identity.
+	if !client.recentlyReceived() && client.DERPRegion() != nil {
+		if _, err := client.Ping(ctx); err != nil {
+			return nil, err
+		}
+	}
 	conn, err := client.DialTCPPort(ctx, port)
 	if err != nil {
-		// A restarted phone can lose the previous tunnel while keeping the same identity.
-		// The next dial must register with the relay again.
-		s.mu.Lock()
-		if s.clients[id] == client {
-			delete(s.clients, id)
-			s.hub.setTailcatPath(id, "")
-		}
-		s.mu.Unlock()
-		_ = client.Close()
+		// A cancelled or slow request must leave the phone's other streams running.
+		return nil, err
 	}
-	return conn, err
+	client.received()
+	return &accountlessConn{Conn: conn, client: client}, nil
 }
 
 func (s *accountlessStore) dialPresence(ctx context.Context, id string, port uint16) (net.Conn, error) {
@@ -162,11 +190,20 @@ func (s *accountlessStore) dialPresence(ctx context.Context, id string, port uin
 		return nil, err
 	}
 	conn, err := presenceDial(ctx, client, port)
-	s.notePresence(id, client, err == nil)
+	if err == nil {
+		client.received()
+	}
+	if ctx.Err() != context.Canceled {
+		s.notePresence(id, client, err == nil)
+	}
 	return conn, err
 }
 
-func presenceDial(ctx context.Context, client *tailcat.Client, port uint16) (net.Conn, error) {
+func presenceDial(ctx context.Context, client *accountlessClient, port uint16) (net.Conn, error) {
+	// Until a connection has answered, relay setup still needs the full probe budget.
+	if client.lastReceived.Load() == 0 {
+		return client.DialTCPPort(ctx, port)
+	}
 	attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
 	conn, err := client.DialTCPPort(attempt, port)
 	cancel()
@@ -182,13 +219,14 @@ func presenceDial(ctx context.Context, client *tailcat.Client, port uint16) (net
 
 // notePresence counts failed presence checks per client and drops a client after presenceMissLimit in a row,
 // so a phone that comes back is found again without the owner restarting the app.
-func (s *accountlessStore) notePresence(id string, client *tailcat.Client, ok bool) {
+func (s *accountlessStore) notePresence(id string, client *accountlessClient, ok bool) {
 	s.mu.Lock()
 	if s.clients[id] != client {
 		s.mu.Unlock()
 		return
 	}
-	if ok {
+	// Control, video and HTTPS responses can still work when a separate online check times out.
+	if ok || client.recentlyReceived() {
 		delete(s.misses, id)
 		s.mu.Unlock()
 		return

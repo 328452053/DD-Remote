@@ -33,7 +33,7 @@
         <div id="empty-stage" class="empty-stage" hidden>
           <span class="empty-art" aria-hidden="true"><span class="device-art lg off"></span></span>
           <h2 class="empty-title" data-t="emptyTitle">No devices yet</h2>
-          <p class="empty-body" data-t="emptyBody">Install DD-Remote on your Android device and turn on Remote, then add it here.</p>
+          <p id="empty-body" class="empty-body" data-t="emptyBody">Install DD-Remote on your Android device and turn on Remote, then add it here.</p>
         </div>
         <div id="phones-card" class="card">
           <div id="hero-card" class="hero-card" hidden>
@@ -81,12 +81,12 @@
           <div class="card pair-group">
             <button id="pair-cat" type="button" class="row pair-action">
               <span class="tile pair-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 13a4 4 0 0 0 6 .5l3-3A4 4 0 0 0 13.3 5l-1.7 1.7m2.4 4.3a4 4 0 0 0-6-.5l-3 3A4 4 0 0 0 10.7 19l1.7-1.7"/></svg></span>
-              <span class="text"><span class="t-body" data-t="pairCatTitle">Tailcat (no sign-in)</span><span class="t-small" data-t="pairCatHint">Pair across networks with an invitation</span></span>
+              <span class="text"><span class="t-body" data-t="pairCatTitle">Use Tailcat without signing in</span><span class="t-small" data-t="pairCatHint">Pair across networks with a one-time invitation</span></span>
               <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
             </button>
             <button id="pair-account" type="button" class="row pair-action">
               <span class="tile pair-tile" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg></span>
-              <span class="text"><span class="t-body" data-t="pairAccountTitle">Tailscale account</span><span class="t-small" data-t="pairAccountHint">Sign in to the same account on both devices</span></span>
+              <span class="text"><span class="t-body" data-t="pairAccountTitle">Sign in with Tailscale</span><span class="t-small" data-t="pairAccountHint">Sign in to the same account on both devices</span></span>
               <span id="pair-account-badge" class="badge ok" data-t="pairSignedInBadge" hidden>Signed in</span>
               <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
             </button>
@@ -100,11 +100,11 @@
         <button id="pair-enter-code" type="button" role="radio" aria-checked="false" aria-controls="pair-code-page" data-t="pairCodeEntry">Enter pairing code</button>
       </div>
 
-      <div id="pair-scan-page" class="pair-page" hidden>
-        <div class="card pair-card">
+      <div id="pair-scan-page" class="pair-page pair-flow" hidden>
+        <div class="card pair-card pair-flow-body">
           <div class="pair-scan-stage">
-            <div id="lan-placeholder" class="pair-scan-guide" aria-hidden="true">
-              <span class="pair-scan-frame">
+            <div id="lan-placeholder" class="pair-scan-guide">
+              <span class="pair-scan-frame" aria-hidden="true">
                 <svg viewBox="0 0 48 48"><path d="M5 14V9a4 4 0 0 1 4-4h5m20 0h5a4 4 0 0 1 4 4v5m0 20v5a4 4 0 0 1-4 4h-5M14 43H9a4 4 0 0 1-4-4v-5"/><rect x="13" y="13" width="8" height="8" rx="1.8"/><rect x="27" y="13" width="8" height="8" rx="1.8"/><rect x="13" y="27" width="8" height="8" rx="1.8"/><path d="M27 27h3v3h-3zm5 5h3v3h-3zm0-5h3m-5 5v3"/></svg>
               </span>
               <p class="pair-card-hint" data-t="pairScanHelp">Use the QR code shown on Android.</p>
@@ -114,20 +114,20 @@
               <span class="scan-corners" aria-hidden="true"></span>
             </div>
           </div>
-          <div class="pair-actions">
-            <button id="lan-camera" type="button" class="btn primary">
-              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.4-1.8A1.5 1.5 0 0 1 11.1 3.6h1.8a1.5 1.5 0 0 1 1.2.6L15.5 6h2A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.2"/></svg>
-              <span data-t="lanCamera">Open camera</span>
-            </button>
-            <button id="lan-image" type="button" class="btn secondary">
-              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.5"/><path d="m20.5 15.5-4.5-4.5-6 6-2.5-2.5-4 4"/></svg>
-              <span data-t="lanImage">Choose a QR image</span>
-            </button>
-          </div>
+          <p id="pair-scan-foot" class="pair-card-hint" data-t="pairScanFootLan">Make sure both devices are on the same Wi-Fi with Local network enabled on Android.</p>
           <p id="lan-status" class="method-message" role="status"></p>
           <input id="lan-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
         </div>
-        <p id="pair-scan-foot" class="g-foot" data-t="pairScanFootLan">Make sure both devices are on the same Wi-Fi with Local network enabled on Android.</p>
+        <div class="pair-actions">
+          <button id="lan-camera" type="button" class="btn primary">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.4-1.8A1.5 1.5 0 0 1 11.1 3.6h1.8a1.5 1.5 0 0 1 1.2.6L15.5 6h2A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.2"/></svg>
+            <span data-t="lanCamera">Open camera</span>
+          </button>
+          <button id="lan-image" type="button" class="btn secondary">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.5"/><path d="m20.5 15.5-4.5-4.5-6 6-2.5-2.5-4 4"/></svg>
+            <span data-t="lanImage">Choose a QR image</span>
+          </button>
+        </div>
       </div>
 
       <div id="pair-code-page" class="pair-page" hidden>
@@ -151,31 +151,33 @@
           <p id="pair-code-status" class="method-message" role="status"></p>
         </form>
 
-        <form id="pair-cat-form" class="card pair-card" hidden>
-          <p class="pair-card-hint" data-t="pairCatPasteHint">Paste the full invitation from the Android device.</p>
-          <textarea id="pair-cat-invite" class="pair-input pair-textarea" rows="4" maxlength="2400" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-label="Tailcat invitation" data-t-aria="pairCatInvite" data-t-placeholder="pairCatInvite" placeholder="Tailcat invitation"></textarea>
+        <form id="pair-cat-form" class="pair-flow" hidden>
+          <div class="card pair-card pair-flow-body">
+            <p class="pair-card-hint" data-t="pairCatPasteHint">Paste the full invitation from the Android device.</p>
+            <textarea id="pair-cat-invite" class="pair-input pair-textarea" rows="4" maxlength="2400" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-label="Tailcat invitation" data-t-aria="pairCatInvite" data-t-placeholder="pairCatInvite" placeholder="Tailcat invitation"></textarea>
+            <p id="pair-cat-code-status" class="method-message" role="status"></p>
+          </div>
           <button id="pair-cat-submit" class="btn primary" type="submit" data-t="pairSubmit" disabled>Pair</button>
-          <p id="pair-cat-code-status" class="method-message" role="status"></p>
         </form>
       </div>
 
-      <div id="pair-cat-wait-page" class="pair-page" hidden>
-        <div class="card pair-hero">
-          <span id="pair-cat-spinner-tile" class="tile lg" aria-hidden="true"><span id="pair-cat-spinner" class="spinner"></span></span>
+      <div id="pair-cat-wait-page" class="pair-page pair-flow" hidden>
+        <div class="card pair-hero pair-flow-body">
+          <span id="pair-cat-spinner-tile" class="tile lg" aria-hidden="true"><span class="spinner"></span></span>
           <span id="pair-cat-shield-tile" class="tile ok lg" aria-hidden="true" hidden><svg viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3z"/><path d="m9.5 12 1.8 1.8 3.5-3.6"/></svg></span>
           <span id="pair-cat-error-tile" class="tile err lg" aria-hidden="true" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/></svg></span>
-          <h3 id="pair-cat-title" class="t-large" data-t="pairCatConnectingTitle">Connecting</h3>
-          <p id="pair-cat-status" class="t-small muted" role="status"></p>
+          <span id="pair-cat-wait-pill" class="status-pill" role="status" hidden><span class="spinner pair-mini-spinner" aria-hidden="true"></span><span data-t="pairCatWaitBadge">Waiting for Android approval</span></span>
           <div id="pair-cat-code-panel" class="info-panel pair-code-panel" hidden>
             <div class="info-item">
-              <span id="pair-cat-verify-label" class="info-label" data-t="pairCatVerifyCode">Verification code</span>
+              <span class="info-label" data-t="pairCatVerifyCode">Verification code</span>
               <span id="pair-cat-verification" class="pair-verification-code"></span>
             </div>
           </div>
-          <span id="pair-cat-wait-pill" class="status-pill ok" hidden><span class="live-dot pulse"></span><span data-t="pairCatWaitBadge">Waiting for Android approval</span></span>
+          <p id="pair-cat-status" class="t-small muted" role="status"></p>
         </div>
-        <div id="pair-cat-actions" class="pair-actions" hidden>
-          <button id="pair-cat-retry" class="btn primary" type="button" data-t="pairCatRetry">Try again</button>
+        <div class="pair-actions">
+          <button id="pair-cat-cancel" class="btn secondary" type="button" data-t="pairCatCancel">Cancel pairing</button>
+          <button id="pair-cat-retry" class="btn primary" type="button" data-t="pairCatRetry" hidden>Try again</button>
         </div>
       </div>
 

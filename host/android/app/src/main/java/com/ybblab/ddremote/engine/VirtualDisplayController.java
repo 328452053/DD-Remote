@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.hardware.display.VirtualDisplayConfig;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
@@ -36,10 +37,13 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Self-contained shell-identity VirtualDisplay controller.
@@ -49,6 +53,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class VirtualDisplayController {
     private static final String TAG = "RemoteVDisplay";
     private static final String DISPLAY_NAME = "DD-Remote Display";
+    private static final String VIRTUAL_DEVICE_NAME = "DD-Remote";
+    private static final String COMPANION_MAC = "02:00:00:00:dd:01";
+    private static final String COMPANION_PROFILE = "android.app.role.COMPANION_DEVICE_APP_STREAMING";
+    private static final int LOCK_STATE_ALWAYS_UNLOCKED = 1;
+    private static final int USER_ACTIVITY_EVENT_TOUCH = 2;
+    private static final Pattern ASSOCIATION_ID_PATTERN = Pattern.compile("mId=(\\d+)");
+    /** How long a newly selected keyboard may take to connect to the focused editor. */
+    private static final long KEYBOARD_CONNECT_MS = 900;
+    /** How long an editor that just took focus may take to reach the selected keyboard. */
+    private static final long KEYBOARD_SETTLE_MS = 250;
+    private static final long KEYBOARD_CHECK_INTERVAL_MS = 3_000;
     private static final String WAKE_LOCK_TAG = "DDRemote:Display";
     private static final int SCREEN_BRIGHT_WAKE_LOCK = 0x0000000a;
     private static final int ACQUIRE_CAUSES_WAKEUP = 0x10000000;
@@ -74,11 +89,13 @@ final class VirtualDisplayController {
     }
 
     private Context context;
-    private VirtualDisplay display;
-    private DisplayState displayState;
+    private Object virtualDevice;
+    // Volatile so input can check the display without waiting for the controller's lock.
+    private volatile VirtualDisplay display;
+    private volatile DisplayState displayState;
     private ImageReader reader;
     private int density = 320;
-    private SurfaceTee surfaceTee;
+    private volatile SurfaceTee surfaceTee;
     private H264Encoder h264Encoder;
     private HandlerThread frameThread;
     private volatile FrameLeaseStore<CapturedFrame> frames = new FrameLeaseStore<>(() -> {}, err -> {});
@@ -134,7 +151,9 @@ final class VirtualDisplayController {
     private String inputPackage;
     private int inputUid = -1;
     private DisplayImePolicy imePolicy;
-    private boolean remoteImeDisplay;
+    private final RemoteKeyboard keyboard = new RemoteKeyboard(HOME.getPackageName(),
+            new java.io.File(EngineMain.DIRECTORY, "owner-keyboard"));
+    private volatile long lastKeyboardCheckAtMs;
     private boolean pointerDown;
     private int lastPointerX;
     private int lastPointerY;
@@ -299,8 +318,8 @@ final class VirtualDisplayController {
         }
     }
 
-    synchronized boolean start(int width, int height, int densityDpi, boolean remoteIme) {
-        if (getDisplayId() > Display.DEFAULT_DISPLAY && hasImeMode(remoteIme)) {
+    synchronized boolean start(int width, int height, int densityDpi) {
+        if (getDisplayId() > Display.DEFAULT_DISPLAY) {
             status = "READY";
             return true;
         }
@@ -325,11 +344,11 @@ final class VirtualDisplayController {
             Surface displaySurface = pipe.surface;
             frames = pipe.store;
 
-            int flags = PlatformCompat.virtualDisplayFlags(Build.VERSION.SDK_INT, remoteIme);
+            int flags = PlatformCompat.virtualDisplayFlags(Build.VERSION.SDK_INT);
+            Handler mainHandler = new Handler(android.os.Looper.getMainLooper());
             DisplayState state = new DisplayState();
             VirtualDisplay created = dm.createVirtualDisplay(
-                    DISPLAY_NAME, this.width, this.height, density, displaySurface, flags, state,
-                    new Handler(android.os.Looper.getMainLooper()));
+                    DISPLAY_NAME, this.width, this.height, density, null, flags, state, mainHandler);
             if (created == null || created.getDisplay() == null) {
                 if (tee != null) tee.close();
                 imageReader.close();
@@ -337,15 +356,35 @@ final class VirtualDisplayController {
                 return fail("createVirtualDisplay returned null");
             }
 
+            Object ownedVirtualDevice = null;
+            // On Android 17 (API 37+), DisplayManager's DisplayGroupAllocator ignores OWN_DISPLAY_GROUP for
+            // standalone virtual displays and places them in Group 0, which turns them OFF whenever the physical
+            // screen locks. Recreate via VirtualDeviceManager before attaching the capture surface so SurfaceFlinger
+            // never sees two displays share or tear down the same BufferQueue producer.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    && (flags & PlatformCompat.OWN_DISPLAY_GROUP) != 0
+                    && displayGroupIdOf(created.getDisplay()) <= 0) {
+                DisplayState vdmState = new DisplayState();
+                VirtualDeviceDisplay upgraded = tryCreateVirtualDeviceDisplay(
+                        sys, this.width, this.height, density, null, vdmState, mainHandler);
+                if (upgraded != null) {
+                    try { created.release(); } catch (Throwable ignored) {}
+                    created = upgraded.display;
+                    state = vdmState;
+                    ownedVirtualDevice = upgraded.virtualDevice;
+                }
+            }
+            created.setSurface(displaySurface);
+
             frameThread = thread;
             reader = imageReader;
             surfaceTee = tee;
+            virtualDevice = ownedVirtualDevice;
             display = created;
             displayState = state;
             displayId = created.getDisplay().getDisplayId();
             keepDisplayInteractive("virtual display created");
-            configureIme(remoteIme);
-            remoteImeDisplay = remoteIme;
+            configureIme();
             status = "READY";
             return true;
         } catch (Throwable t) {
@@ -354,14 +393,154 @@ final class VirtualDisplayController {
         }
     }
 
-    synchronized boolean hasImeMode(boolean remoteIme) {
-        return remoteImeDisplay == remoteIme;
+
+    private static final class VirtualDeviceDisplay {
+        final Object virtualDevice;
+        final VirtualDisplay display;
+
+        VirtualDeviceDisplay(Object virtualDevice, VirtualDisplay display) {
+            this.virtualDevice = virtualDevice;
+            this.display = display;
+        }
     }
 
-    private void configureIme(boolean remoteIme) {
+    /**
+     * Creates a VirtualDisplay owned by a VirtualDeviceManager VirtualDevice so Android 17+ assigns an
+     * independent display group that stays ON and unlocked while the physical screen is locked.
+     */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private VirtualDeviceDisplay tryCreateVirtualDeviceDisplay(
+            Context sys, int w, int h, int densityDpi, Surface surface, DisplayState state, Handler mainHandler
+    ) {
+        Object createdDevice = null;
+        VirtualDisplay createdDisplay = null;
+        try {
+            int associationId = ensureShellCompanionAssociation();
+            if (associationId <= 0) return null;
+            Object vdm = sys.getSystemService(Context.VIRTUAL_DEVICE_SERVICE);
+            if (vdm == null) return null;
+            Class<?> vdmClass = Class.forName("android.companion.virtual.VirtualDeviceManager");
+            Class<?> paramsClass = Class.forName("android.companion.virtual.VirtualDeviceParams");
+            Class<?> builderClass = Class.forName("android.companion.virtual.VirtualDeviceParams$Builder");
+            Object builder = builderClass.getConstructor().newInstance();
+            try { builderClass.getMethod("setName", String.class).invoke(builder, VIRTUAL_DEVICE_NAME); } catch (Throwable ignored) {}
+            try { builderClass.getMethod("setLockState", int.class).invoke(builder, LOCK_STATE_ALWAYS_UNLOCKED); } catch (Throwable ignored) {}
+            Object params = builderClass.getMethod("build").invoke(builder);
+            createdDevice = vdmClass.getMethod("createVirtualDevice", int.class, paramsClass)
+                    .invoke(vdm, associationId, params);
+            if (createdDevice == null) return null;
+
+            int vdmFlags = PlatformCompat.virtualDeviceDisplayFlags(Build.VERSION.SDK_INT);
+            VirtualDisplayConfig config = new VirtualDisplayConfig.Builder(DISPLAY_NAME, w, h, densityDpi)
+                    .setSurface(surface)
+                    .setFlags(vdmFlags)
+                    .build();
+            Executor executor = mainHandler::post;
+            createdDisplay = (VirtualDisplay) createdDevice.getClass()
+                    .getMethod("createVirtualDisplay", VirtualDisplayConfig.class, Executor.class, VirtualDisplay.Callback.class)
+                    .invoke(createdDevice, config, executor, state);
+            if (createdDisplay == null || createdDisplay.getDisplay() == null
+                    || displayGroupIdOf(createdDisplay.getDisplay()) <= 0) {
+                Log.w(TAG, "VirtualDevice display did not receive an independent display group");
+                if (createdDisplay != null) {
+                    try { createdDisplay.setSurface(null); } catch (Throwable ignored) {}
+                    try { createdDisplay.release(); } catch (Throwable ignored) {}
+                }
+                closeVirtualDevice(createdDevice);
+                return null;
+            }
+            Log.i(TAG, "Created VirtualDevice display id=" + createdDisplay.getDisplay().getDisplayId()
+                    + " group=" + displayGroupIdOf(createdDisplay.getDisplay()));
+            return new VirtualDeviceDisplay(createdDevice, createdDisplay);
+        } catch (Throwable error) {
+            Log.w(TAG, "VirtualDevice display upgrade unavailable; keeping DisplayManager display", error);
+            if (createdDisplay != null) {
+                try { createdDisplay.setSurface(null); } catch (Throwable ignored) {}
+                try { createdDisplay.release(); } catch (Throwable ignored) {}
+            }
+            closeVirtualDevice(createdDevice);
+            return null;
+        }
+    }
+
+    private static int ensureShellCompanionAssociation() {
+        try {
+            int userId = (int) android.os.UserHandle.class.getMethod("getIdentifier")
+                    .invoke(android.os.Process.myUserHandle());
+            int existing = parseShellAssociationId(runCommand("/system/bin/cmd", "companiondevice", "list", String.valueOf(userId)));
+            if (existing > 0) return existing;
+            runCommand("/system/bin/cmd", "companiondevice", "associate",
+                    String.valueOf(userId), "com.android.shell", COMPANION_MAC, COMPANION_PROFILE);
+            return parseShellAssociationId(runCommand("/system/bin/cmd", "companiondevice", "list", String.valueOf(userId)));
+        } catch (Throwable error) {
+            Log.w(TAG, "Could not prepare shell companion association", error);
+            return -1;
+        }
+    }
+
+    static int parseShellAssociationId(String listing) {
+        if (listing == null || listing.isEmpty()) return -1;
+        for (String line : listing.split("\n")) {
+            if (!line.contains("com.android.shell") || !line.contains(COMPANION_PROFILE)) continue;
+            if (!line.contains(COMPANION_MAC)) continue;
+            if (line.contains("mRevoked=true")) continue;
+            Matcher m = ASSOCIATION_ID_PATTERN.matcher(line);
+            if (m.find()) {
+                try {
+                    return Integer.parseInt(m.group(1));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static String runCommand(String... command) throws Exception {
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new IllegalStateException("command timed out");
+        }
+        try (InputStream input = process.getInputStream()) {
+            return new String(input.readNBytes(32_768), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static void closeVirtualDevice(Object device) {
+        if (device == null) return;
+        try {
+            device.getClass().getMethod("close").invoke(device);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void configureIme() {
         if (imePolicy == null) imePolicy = DisplayImePolicy.open();
-        // The DD-Remote IME receives this display's editor connection without drawing a keyboard.
-        if (imePolicy != null) imePolicy.set(displayId, remoteIme ? DisplayImePolicy.LOCAL : DisplayImePolicy.HIDE);
+        // The keyboard belongs to this display, so the phone's own screen never shows it. The DD-Remote keyboard
+        // receives this display's editor connection without drawing anything.
+        if (imePolicy != null) imePolicy.set(displayId, DisplayImePolicy.LOCAL);
+    }
+
+    /** Selects the DD-Remote keyboard off the caller's thread. Called when a controller connects. */
+    void selectKeyboardLater() {
+        backWatch.execute(keyboard::select);
+    }
+
+    /** Checks now and then, off the input thread, that the owner has not switched the keyboard back meanwhile. */
+    private void ensureKeyboardLater() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastKeyboardCheckAtMs < KEYBOARD_CHECK_INTERVAL_MS) return;
+        lastKeyboardCheckAtMs = now;
+        selectKeyboardLater();
+    }
+
+    /** Gives the owner's keyboard back. Called when no controller uses the display any more. */
+    void releaseKeyboardLater() {
+        backWatch.execute(keyboard::restore);
+    }
+
+    void releaseKeyboard() {
+        keyboard.restore();
     }
 
     private static final class Pipeline {
@@ -565,9 +744,13 @@ final class VirtualDisplayController {
 
     private volatile long lastStreamPushRealtimeMs;
 
-    synchronized int getDisplayId() {
-        Display current = display == null ? null : display.getDisplay();
-        return current != null && !displayState.stopped && current.isValid() && current.getDisplayId() == displayId ? displayId : -1;
+
+    int getDisplayId() {
+        VirtualDisplay virtual = display;
+        DisplayState state = displayState;
+        int id = displayId;
+        Display current = virtual == null ? null : virtual.getDisplay();
+        return current != null && state != null && !state.stopped && current.isValid() && current.getDisplayId() == id ? id : -1;
     }
 
     String getStatus() {
@@ -595,16 +778,16 @@ final class VirtualDisplayController {
 
     synchronized boolean onScreenLocked() {
         if (getDisplayId() <= Display.DEFAULT_DISPLAY) return true;
-        // Force a fresh ACQUIRE_CAUSES_WAKEUP WakeLock acquisition because screen-off puts PowerGroups to sleep
-        // while keeping existing non-ref-counted WakeLock handles marked held on the client side.
+        // Force a fresh ACQUIRE_CAUSES_WAKEUP WakeLock + wakeup/userActivity because screen-off puts
+        // PowerGroups to sleep while keeping existing non-ref-counted WakeLock handles marked held.
         lastInteractiveAtMs = 0L;
         releaseWakeLock();
-        return keepSurfaceAttached("screen locked");
+        return keepSurfaceAttached("screen locked", true);
     }
 
     synchronized boolean onScreenUnlocked() {
         if (getDisplayId() <= Display.DEFAULT_DISPLAY) return true;
-        return keepSurfaceAttached("screen unlocked");
+        return keepSurfaceAttached("screen unlocked", false);
     }
 
     /** Recover the capture surface without replacing the display or moving its apps. */
@@ -617,7 +800,7 @@ final class VirtualDisplayController {
         if (!lostSurface && !sleeping) return true;
         long now = SystemClock.uptimeMillis();
         if (now - lastSurfaceRecoveryAtMs < SURFACE_RECOVERY_INTERVAL_MS) return !lostSurface;
-        return keepSurfaceAttached("capture recovery");
+        return keepSurfaceAttached("capture recovery", sleeping);
     }
 
     synchronized void refreshStream() {
@@ -632,7 +815,7 @@ final class VirtualDisplayController {
         return displayState.paused || display.getDisplay().getState() == Display.STATE_OFF;
     }
 
-    private boolean keepSurfaceAttached(String reason) {
+    private boolean keepSurfaceAttached(String reason, boolean forceWake) {
         if (getDisplayId() <= Display.DEFAULT_DISPLAY) {
             lastError = reason + ": virtual display unavailable";
             return false;
@@ -640,7 +823,7 @@ final class VirtualDisplayController {
         try {
             lastSurfaceRecoveryAtMs = SystemClock.uptimeMillis();
             lastInteractiveAtMs = 0L;
-            keepDisplayInteractive(reason);
+            keepDisplayInteractive(reason, forceWake);
             Surface target = captureSurface();
             if (target == null || !target.isValid()) {
                 if (!resize(width, height, density)) return false;
@@ -762,11 +945,18 @@ final class VirtualDisplayController {
         return slash > 0 ? component.substring(0, slash) : null;
     }
 
+    /** The frame last captured, without asking the capture pipeline for a new one. */
+    Bundle capturedFrame() {
+        if (getDisplayId() <= Display.DEFAULT_DISPLAY || !allowedContent()) return null;
+        return encodeLatest(frames);
+    }
+
     Bundle capturePreviewFrame() {
         int id = getDisplayId();
         if (id <= Display.DEFAULT_DISPLAY || !allowedContent()) return null;
-        if (surfaceTee != null) {
-            surfaceTee.requestJpegSnapshot();
+        SurfaceTee tee = surfaceTee;
+        if (tee != null) {
+            tee.requestJpegSnapshot();
             if (!frames.hasFrame()) {
                 long deadline = SystemClock.elapsedRealtime() + 250L;
                 while (!frames.hasFrame() && SystemClock.elapsedRealtime() < deadline) {
@@ -774,7 +964,11 @@ final class VirtualDisplayController {
                 }
             }
         }
-        try (FrameLeaseStore.Lease<CapturedFrame> lease = frames.acquire()) {
+        return encodeLatest(frames);
+    }
+
+    private Bundle encodeLatest(FrameLeaseStore<CapturedFrame> store) {
+        try (FrameLeaseStore.Lease<CapturedFrame> lease = store.acquire()) {
             if (lease == null) return null;
             CapturedFrame frame = lease.value();
             byte[] jpeg = frame.jpeg(width, STREAM_JPEG_QUALITY);
@@ -792,6 +986,7 @@ final class VirtualDisplayController {
     boolean tap(int x, int y) {
         int id = getDisplayId();
         if (!acceptsInteractive(id)) return false;
+        ensureKeyboardLater();
         synchronized (inputLock) {
             try {
                 resetStuckPointerLocked(id);
@@ -828,6 +1023,8 @@ final class VirtualDisplayController {
                 && (actionIndex < 0 || actionIndex >= count)) {
             return false;
         }
+        // A tap may focus an editor: have the DD-Remote keyboard ready for it, as the owner may have switched back.
+        if (action == MotionEvent.ACTION_DOWN) ensureKeyboardLater();
         synchronized (inputLock) {
             long now = SystemClock.uptimeMillis();
             if (action == MotionEvent.ACTION_DOWN) {
@@ -859,16 +1056,9 @@ final class VirtualDisplayController {
                     ending ? 0f : 0.72f);
             try {
                 prepareMotionEvent(event, id);
-                boolean injected = injectInputEventOnce(
-                        event,
-                        action == MotionEvent.ACTION_MOVE ? INJECT_ASYNC : INJECT_WAIT);
-                if (!injected && action == MotionEvent.ACTION_DOWN) {
-                    // On Android 13 / HyperOS lock screen, a sleeping PowerGroup may need a fresh WakeLock wake-up.
-                    lastInteractiveAtMs = 0L;
-                    if (keepDisplayInteractive("touch-retry")) {
-                        injected = injectInputEventOnce(event, INJECT_WAIT);
-                    }
-                }
+                boolean injected = action == MotionEvent.ACTION_DOWN
+                        ? injectTouchDown(event)
+                        : injectInputEventOnce(event, action == MotionEvent.ACTION_MOVE ? INJECT_ASYNC : INJECT_WAIT);
                 if (!injected && action == MotionEvent.ACTION_DOWN) {
                     pointerDown = false;
                     activeTouchDownUptimeMs = 0L;
@@ -1029,20 +1219,22 @@ final class VirtualDisplayController {
     }
 
     /**
-     * Commits to the bound Android editor, or uses key events and accessibility when no IME is bound.
+     * Types finished text at the cursor of the focused editor, as a keyboard would: through the DD-Remote keyboard's
+     * connection to the editor, which takes any script, emoji and pasted text. Key events and accessibility are used
+     * only when Android gives the keyboard no editor connection.
      */
-    boolean text(String text, IRemoteTextInput textInput) throws android.os.RemoteException {
+    boolean text(String text, IRemoteTextInput ime) throws android.os.RemoteException {
         int id = getDisplayId();
         if (!acceptsInteractive(id)) return false;
         if (text == null || text.isEmpty()) return true;
 
-        if (hasImeMode(true) && textInput != null) {
-            synchronized (inputLock) {
-                int result = textInput.commit(id, inputUid, inputPackage, text);
-                if (result == RemoteInputMethod.COMMITTED) return true;
-                if (result == RemoteInputMethod.REJECTED) return fail("text_commit_failed");
-            }
+        int result = typeThroughKeyboard(ime, id, text, false);
+        if (result == RemoteInputMethod.COMMITTED) return true;
+        if (result == RemoteInputMethod.REJECTED) {
+            Log.w(TAG, "The focused editor refused the text");
+            return fail("text_commit_failed");
         }
+        if (result == RemoteInputMethod.NO_TARGET) Log.w(TAG, "No editor is connected to the DD-Remote keyboard");
         if (isPureAsciiPrintable(text)) {
             try {
                 if (injectAsciiDirect(id, text)) return true;
@@ -1051,6 +1243,46 @@ final class VirtualDisplayController {
         }
         synchronized (inputLock) {
             return FocusedTextInput.insert(id, inputPackage, text) || fail("text_commit_failed");
+        }
+    }
+
+    /**
+     * Shows text the controller's input method is still composing (Chinese pinyin, for example) in the editor, so
+     * it appears there while the user types. Empty text removes it. Finished text then arrives through [text].
+     */
+    boolean compose(String text, IRemoteTextInput ime) throws android.os.RemoteException {
+        int id = getDisplayId();
+        if (!acceptsInteractive(id)) return false;
+        int result = typeThroughKeyboard(ime, id, text == null ? "" : text, true);
+        return result != RemoteInputMethod.REJECTED || fail("text_commit_failed");
+    }
+
+    /**
+     * Hands text to the DD-Remote keyboard. When the editor has no connection to it yet, for example because the
+     * owner switched keyboards on the phone, it is selected again and given a moment to connect.
+     */
+    private int typeThroughKeyboard(IRemoteTextInput ime, int id, String text, boolean composing)
+            throws android.os.RemoteException {
+        if (ime == null) return RemoteInputMethod.NO_TARGET;
+        int result = sendToKeyboard(ime, id, text, composing);
+        if (result != RemoteInputMethod.NO_TARGET) return result;
+        boolean wasSelected = keyboard.selected();
+        if (!wasSelected && !keyboard.select()) return RemoteInputMethod.NO_TARGET;
+        long deadline = SystemClock.uptimeMillis() + (wasSelected ? KEYBOARD_SETTLE_MS : KEYBOARD_CONNECT_MS);
+        while (SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(40);
+            result = sendToKeyboard(ime, id, text, composing);
+            if (result != RemoteInputMethod.NO_TARGET) return result;
+        }
+        return RemoteInputMethod.NO_TARGET;
+    }
+
+    private int sendToKeyboard(IRemoteTextInput ime, int id, String text, boolean composing)
+            throws android.os.RemoteException {
+        synchronized (inputLock) {
+            if (inputPackage == null) return RemoteInputMethod.NO_TARGET;
+            return composing ? ime.compose(id, inputUid, inputPackage, text)
+                    : ime.commit(id, inputUid, inputPackage, text);
         }
     }
 
@@ -1070,9 +1302,23 @@ final class VirtualDisplayController {
         if (events == null || events.length == 0) {
             return false;
         }
+        long currentDownTime = SystemClock.uptimeMillis();
         for (KeyEvent event : events) {
-            KeyEvent dated = KeyEvent.changeTimeRepeat(event, SystemClock.uptimeMillis(), 0);
-            dated.setSource(InputDevice.SOURCE_KEYBOARD);
+            long now = SystemClock.uptimeMillis();
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                currentDownTime = now;
+            }
+            KeyEvent dated = new KeyEvent(
+                    currentDownTime,
+                    Math.max(now, currentDownTime),
+                    event.getAction(),
+                    event.getKeyCode(),
+                    0,
+                    event.getMetaState(),
+                    KeyCharacterMap.VIRTUAL_KEYBOARD,
+                    event.getScanCode(),
+                    event.getFlags(),
+                    InputDevice.SOURCE_KEYBOARD);
             setInputEventDisplayId(dated, id);
             injectInputEventWithRetry(dated, INJECT_WAIT);
         }
@@ -1095,6 +1341,8 @@ final class VirtualDisplayController {
         try {
             if (display != null) display.release();
         } catch (Throwable ignored) {}
+        closeVirtualDevice(virtualDevice);
+        virtualDevice = null;
         try {
             if (h264Encoder != null) h264Encoder.close();
         } catch (Throwable ignored) {}
@@ -1115,7 +1363,6 @@ final class VirtualDisplayController {
         reader = null;
         frameThread = null;
         displayId = -1;
-        remoteImeDisplay = false;
         pointerDown = false;
         latestFrameAtMs = 0L;
         lastLaunchedComponent = null;
@@ -1143,6 +1390,10 @@ final class VirtualDisplayController {
     }
 
     private boolean keepDisplayInteractive(String reason) {
+        return keepDisplayInteractive(reason, false);
+    }
+
+    private boolean keepDisplayInteractive(String reason, boolean forceWake) {
         if (displayId <= Display.DEFAULT_DISPLAY) return false;
         try {
             Object pm = resolveContext().getSystemService(Context.POWER_SERVICE);
@@ -1153,8 +1404,8 @@ final class VirtualDisplayController {
                 return isVirtualDisplayOn();
             }
             long now = SystemClock.uptimeMillis();
-            if (now - lastInteractiveAtMs < INTERACTIVE_REUSE_MS) return true;
-            if (isDisplayInteractive(pm)) {
+            if (!forceWake && lastInteractiveAtMs != 0L && now - lastInteractiveAtMs < INTERACTIVE_REUSE_MS) return true;
+            if (!forceWake && isDisplayInteractive(pm)) {
                 refreshWakeLock(pm);
                 lastInteractiveAtMs = SystemClock.uptimeMillis();
                 return true;
@@ -1165,6 +1416,14 @@ final class VirtualDisplayController {
             for (int i = 0; i < INTERACTIVE_ATTEMPTS; i++) {
                 releaseWakeLock();
                 refreshWakeLock(pm);
+                if (forceWake && i == 0) {
+                    // Android 13 (API 33) lacks PowerManager.isInteractive(int), so isDisplayInteractive falls
+                    // back to isVirtualDisplayOn() which may already read true while the PowerGroup is asleep.
+                    // Always poke wakeUp + userActivity on a forced wake before trusting the check.
+                    wakeDisplayGroup(pm);
+                    reportUserActivity();
+                    SystemClock.sleep(INTERACTIVE_SETTLE_MS);
+                }
                 if (isDisplayInteractive(pm)) {
                     lastInteractiveAtMs = SystemClock.uptimeMillis();
                     return true;
@@ -1205,13 +1464,18 @@ final class VirtualDisplayController {
         if (displayId <= Display.DEFAULT_DISPLAY || current == null) return false;
         Display target = current.getDisplay();
         if (target == null || target.getDisplayId() != displayId) return false;
+        return displayGroupIdOf(target) > 0;
+    }
+
+    private static int displayGroupIdOf(Display target) {
+        if (target == null) return 0;
         try {
             Class<?> infoClass = Class.forName("android.view.DisplayInfo");
             Object info = infoClass.getConstructor().newInstance();
             boolean ok = (Boolean) Display.class.getMethod("getDisplayInfo", infoClass).invoke(target, info);
-            return ok && infoClass.getField("displayGroupId").getInt(info) > 0;
+            return ok ? infoClass.getField("displayGroupId").getInt(info) : 0;
         } catch (Throwable ignored) {
-            return false;
+            return 0;
         }
     }
 
@@ -1266,7 +1530,7 @@ final class VirtualDisplayController {
                     .getDeclaredMethod("asInterface", IBinder.class).invoke(null, binder);
             Class.forName("android.os.IPowerManager")
                     .getMethod("userActivity", int.class, long.class, int.class, int.class)
-                    .invoke(powerService, displayId, SystemClock.uptimeMillis(), 0, 0);
+                    .invoke(powerService, displayId, SystemClock.uptimeMillis(), USER_ACTIVITY_EVENT_TOUCH, 0);
         } catch (Throwable ignored) {
         }
     }
@@ -1370,15 +1634,26 @@ final class VirtualDisplayController {
         method.invoke(event, targetDisplayId);
     }
 
-    private boolean injectInputEventOnce(InputEvent event, int mode) throws Exception {
-        if (inputUid < 0) return false;
-        Class<?> inputManagerClass = Class.forName(Build.VERSION.SDK_INT >= 34
+    private static volatile Object cachedInputManager;
+    private static volatile Method cachedInjectMethod;
+
+    private static void resolveInputInjector() throws Exception {
+        if (cachedInputManager != null && cachedInjectMethod != null) return;
+        Class<?> inputManagerClass = Class.forName(Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                 ? "android.hardware.input.InputManagerGlobal" : "android.hardware.input.InputManager");
         Object manager = inputManagerClass.getDeclaredMethod("getInstance").invoke(null);
+        // Scopes injection to the verified foreground package UID.
         Method inject = inputManagerClass.getDeclaredMethod("injectInputEvent", InputEvent.class, int.class, int.class);
         inject.setAccessible(true);
+        cachedInputManager = manager;
+        cachedInjectMethod = inject;
+    }
+
+    private boolean injectInputEventOnce(InputEvent event, int mode) throws Exception {
+        if (inputUid < 0) return false;
+        resolveInputInjector();
         try {
-            Object result = inject.invoke(manager, event, mode, inputUid);
+            Object result = cachedInjectMethod.invoke(cachedInputManager, event, mode, inputUid);
             return !(result instanceof Boolean) || ((Boolean) result);
         } catch (InvocationTargetException failure) {
             if (failure.getCause() instanceof SecurityException) {
@@ -1388,16 +1663,33 @@ final class VirtualDisplayController {
         }
     }
 
+    private boolean injectTouchDown(MotionEvent event) throws Exception {
+        if (injectInputEventOnce(event, INJECT_WAIT)) return true;
+        return refreshAfterTouchRefusal() && injectInputEventOnce(event, INJECT_WAIT);
+    }
+
+    private boolean refreshAfterTouchRefusal() {
+        // The virtual display may still report interactive after Android has stopped dispatching to it.
+        lastInteractiveAtMs = 0L;
+        return keepDisplayInteractive("touch-retry", true);
+    }
+
     private void injectInputEventWithRetry(InputEvent event, int mode) throws Exception {
         Exception last = null;
         for (int i = 0; i < INJECT_MAX_ATTEMPTS; i++) {
             try {
                 if (injectInputEventOnce(event, mode)) return;
+                if (i == 0 && event instanceof MotionEvent
+                        && ((MotionEvent) event).getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    refreshAfterTouchRefusal();
+                }
                 last = new IllegalStateException("injectInputEvent returned false");
+            } catch (SecurityException denied) {
+                throw denied;
             } catch (Exception e) {
                 last = e;
             }
-            SystemClock.sleep(INJECT_RETRY_MS);
+            if (i + 1 < INJECT_MAX_ATTEMPTS) SystemClock.sleep(INJECT_RETRY_MS);
         }
         throw last != null ? last : new IllegalStateException("injectInputEvent returned false");
     }

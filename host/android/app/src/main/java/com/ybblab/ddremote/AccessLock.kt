@@ -48,6 +48,7 @@ class AccessLock(
     private class Failures(val count: Int, val untilMs: Long)
 
     private var state: JSONObject = runCatching { JSONObject(read()) }.getOrDefault(JSONObject())
+    private var passwordGeneration = 0L
     // Keep grant lookups lock-free so 600k PBKDF2 in unlock() never stalls hot media/input threads.
     private val grants = java.util.concurrent.ConcurrentHashMap<String, Grant>()
     private val unlockLock = Any()
@@ -65,6 +66,7 @@ class AccessLock(
         require(problem(password) == null) { "password is too short or too easy to guess" }
         val next = verifier(password, JSONObject())
         synchronized(this) {
+            passwordGeneration++
             save(next)
             grants.clear()
         }
@@ -87,14 +89,20 @@ class AccessLock(
 
     /** One try. Runs one at a time, so the slow hash also limits how fast anyone can guess. */
     fun unlock(deviceId: String, password: String): Unlock = synchronized(unlockLock) {
-        val currentState = synchronized(this) { state }
+        val (currentState, generation, before) = synchronized(this) {
+            Triple(state, passwordGeneration, failures(deviceId))
+        }
         if (!currentState.has(MAC)) return Unlock.Unavailable
-        val before = synchronized(this) { failures(deviceId) }
         if (before.count >= MAX_FAILURES) return Unlock.Removed
         waitMs(before).takeIf { it > 0 }?.let { return Unlock.Wait(MAX_FAILURES - before.count, it) }
         val ok = password.codePointCount(0, password.length) <= MAX_LENGTH && matches(currentState, password)
         synchronized(this) {
             if (!state.has(MAC)) return Unlock.Unavailable
+            // Never grant access using a password hash that was superseded while PBKDF2 was running.
+            if (passwordGeneration != generation) {
+                val currentFailures = failures(deviceId)
+                return Unlock.Wrong(MAX_FAILURES - currentFailures.count, waitMs(currentFailures))
+            }
             if (ok) {
                 if (state.getInt(ITER) < iterations) {
                     val next = verifier(password, JSONObject(state.toString()))
