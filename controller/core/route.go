@@ -40,22 +40,53 @@ func (ps *proxySet) reroute(ctx context.Context, address string) (string, bool) 
 		return "", false
 	}
 	defer p.routeMu.Unlock()
+	p.mu.Lock()
+	current := p.target.Hostname()
+	p.mu.Unlock()
+	target := ps.findRoute(ctx, anchor, current, expected, false)
+	if target != nil {
+		return ps.setRoute(anchor, p, target)
+	}
+	if accountlessPrefix.Contains(anchor) {
+		_, target, err := phoneTarget(address)
+		if err == nil {
+			return ps.setRoute(anchor, p, target)
+		}
+	}
+	return "", false
+}
+
+// A viewer is opened only after a reachable endpoint has proved the phone's identity.
+func (ps *proxySet) findRoute(ctx context.Context, anchor netip.Addr, current, expected string, connecting bool) *url.URL {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pins := make(map[string]string)
 	for _, entry := range ps.allPins() {
 		pins[entry.IP] = entry.Pin
 	}
-	p.mu.Lock()
-	current := p.target.Hostname()
-	p.mu.Unlock()
 
 	ps.hub.mu.Lock()
 	phones := ps.hub.phonesLocked()
 	ps.hub.mu.Unlock()
+	if connecting {
+		// A paired address can answer before LAN discovery or before Tailscale publishes a peer list.
+		for ip, pin := range pins {
+			if pin != expected || slices.ContainsFunc(phones, func(p phone) bool { return p.IP == ip }) {
+				continue
+			}
+			addr, _ := netip.ParseAddr(ip)
+			p := phone{IP: ip}
+			if lanAddress(addr) {
+				p.Route = "lan"
+			} else if accountlessPrefix.Contains(addr) {
+				p.Route = "accountless"
+			}
+			phones = append(phones, p)
+		}
+	}
 	// Discovery can expire while a session over the same Wi-Fi still works.
 	// Probe the current LAN address before switching away from it.
-	if addr, err := netip.ParseAddr(current); err == nil && lanAddress(addr) &&
+	if addr, err := netip.ParseAddr(current); !connecting && err == nil && lanAddress(addr) &&
 		!slices.ContainsFunc(phones, func(p phone) bool { return p.IP == current && p.Online && p.Route == "lan" }) {
 		phones = append(phones, phone{IP: current, Online: true, Route: "lan"})
 	}
@@ -87,11 +118,15 @@ func (ps *proxySet) reroute(ctx context.Context, address string) (string, bool) 
 	}
 	results := make(chan probeResult, len(phones))
 	var targets []*url.URL
+	var token string
+	if connecting && ps.tokens != nil {
+		token = ps.tokens.get(expected)
+	}
 	for _, phone := range phones {
-		if !phone.Online && phone.Route != "accountless" {
+		if !phone.Online && phone.Route != "accountless" && (!connecting || pins[phone.IP] != expected) {
 			continue
 		}
-		if accountlessPrefix.Contains(anchor) && phone.Route != "lan" {
+		if !connecting && accountlessPrefix.Contains(anchor) && phone.Route != "lan" {
 			continue
 		}
 		if known := pins[phone.IP]; known != "" && known != expected {
@@ -104,8 +139,21 @@ func (ps *proxySet) reroute(ctx context.Context, address string) (string, bool) 
 		idx := len(targets)
 		targets = append(targets, target)
 		go func(i int, ip string) {
-			pctx, pcancel := context.WithTimeout(ctx, 1600*time.Millisecond)
+			timeout := 1600 * time.Millisecond
+			if connecting {
+				timeout = max(presenceTimeout(ip), 8*time.Second)
+			}
+			pctx, pcancel := context.WithTimeout(ctx, timeout)
 			defer pcancel()
+			if token != "" {
+				answer := ps.awaitPresence(pctx, ip, expected, token)
+				if answer == presenceConfirmed && ctx.Err() == nil && ps.pinFor(ip) == expected && ps.tokens.get(expected) == token {
+					ps.hub.markPresent(ip)
+				}
+				// A host with the right key can also answer that it needs to pair again.
+				results <- probeResult{index: i, ok: answer == presenceConfirmed || answer == presenceUnpaired}
+				return
+			}
 			pin, err := ps.probeKey(pctx, ip)
 			results <- probeResult{index: i, ok: err == nil && pin == expected}
 		}(idx, phone.IP)
@@ -117,7 +165,6 @@ func (ps *proxySet) reroute(ctx context.Context, address string) (string, bool) 
 	// while a higher-ranked route (e.g., a blackholed LAN IP) has not answered, wait only a brief grace window
 	// before switching to the ready route instead of stalling for the full 1600ms timeout.
 	done := make([]bool, len(targets))
-	ok := make([]bool, len(targets))
 	remaining := len(targets)
 	bestOK := -1
 	var grace <-chan time.Time
@@ -138,7 +185,7 @@ func (ps *proxySet) reroute(ctx context.Context, address string) (string, bool) 
 				}
 			}
 			if !higherPending {
-				return ps.setRoute(anchor, p, targets[bestOK])
+				return targets[bestOK]
 			}
 			if graceTimer == nil {
 				graceTimer = time.NewTimer(400 * time.Millisecond)
@@ -147,31 +194,23 @@ func (ps *proxySet) reroute(ctx context.Context, address string) (string, bool) 
 		}
 		select {
 		case <-ctx.Done():
-			return "", false
+			return nil
 		case <-grace:
 			if bestOK >= 0 {
-				return ps.setRoute(anchor, p, targets[bestOK])
+				return targets[bestOK]
 			}
 		case r := <-results:
 			remaining--
 			done[r.index] = true
-			ok[r.index] = r.ok
 			if r.ok && (bestOK < 0 || r.index < bestOK) {
 				bestOK = r.index
 			}
 		}
 	}
 	if bestOK >= 0 {
-		return ps.setRoute(anchor, p, targets[bestOK])
+		return targets[bestOK]
 	}
-	if accountlessPrefix.Contains(anchor) {
-		_, target, err := phoneTarget(address)
-		if err == nil {
-			return ps.setRoute(anchor, p, target)
-		}
-	}
-
-	return "", false
+	return nil
 }
 
 func (ps *proxySet) setRoute(anchor netip.Addr, p *proxy, target *url.URL) (string, bool) {

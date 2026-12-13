@@ -623,7 +623,7 @@
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.ip = p.ip;
-    b.className = 'row' + (p.online || (p.discovered && p.discoverable) ? '' : ' offline');
+    b.className = 'row' + (p.checking || p.online || (p.discovered && p.discoverable) ? '' : ' offline');
     // Once the core has confirmed the pairing, a saved address can be tried while its status is checked.
     b.disabled = !!p.cached && !knownPins.has(p.ip);
     b.innerHTML = `<span class="phone-row-art"></span><span class="text"><span class="t-body"></span><span class="t-small"><i class="dot${p.online && !p.cached ? ' ok' : ''}"></i><span></span></span></span>` +
@@ -654,7 +654,7 @@
     const savedNames = new Map(pinsCache.map(p => [p.ip, p.name]));
     const trusted = [...knownPins.keys()].map(ip => {
       const p = visible.get(ip) || { ip, online: false };
-      return { ...p, name: p.name || savedNames.get(ip) || '', checking: checking && !p.online };
+      return { ...p, name: p.name || savedNames.get(ip) || '', checking: !p.online && (checking || p.checking === true) };
     });
     if (iosHome && !pinsLoaded) {
       for (const p of cachedPhones) {
@@ -717,7 +717,7 @@
     $('phones').classList.toggle('empty', empty);
     $('phones-card').hidden = empty || (!lead && rows.length === 0 && $('discovered-phones').hidden);
     const online = devices.filter(p => p.online && !p.cached).length;
-    $('home-summary').textContent = devicesReady && devices.length > 1 && (!checking || online > 0) ? T.devicesSummary(online, devices.length) : '';
+    $('home-summary').textContent = devicesReady && devices.length > 1 && (online > 0 || !devices.some(p => p.checking)) ? T.devicesSummary(online, devices.length) : '';
     if (iosHome && pinsLoaded && devicesReady && cacheSettled && state.state !== 'starting' && state.state !== 'error') {
       const snapshot = {
         signedIn: state.state === 'running',
@@ -1196,7 +1196,7 @@
   const WARN_AFTER = 2, LOAD_MS = 15000;
   let current = null, currentOrigin = '', routeEndpoint = '', routeRequest = null, routeTimer = 0, dialTry = 1, dialTimer = 0, dialTick = 0, helloed = false;
   let routeNeedsRetry = false;
-  let dialGeneration = 0;
+  let dialGeneration = 0, dialRequest = null;
   const frame = $('phone-frame');
   let pendingTunnel = null;
   window.ddTunnelReady = port => {
@@ -1234,6 +1234,8 @@
     document.querySelector('.page').hidden = on;
     if (!on) {
       dialGeneration++;
+      dialRequest?.abort();
+      dialRequest = null;
       frame.src = 'about:blank';
       pendingTunnel = null;
       tellHost({ type: 'tunnel', port: 0 });
@@ -1277,6 +1279,8 @@
 
   async function connect(p, attempt = 1) {
     const generation = ++dialGeneration;
+    dialRequest?.abort();
+    const request = dialRequest = new AbortController();
     pendingTunnel = null;
     if (attempt === 1) remember('last-phone', p.ip);
     current = p; routeEndpoint = p.ip; dialTry = attempt; helloed = false;
@@ -1294,8 +1298,9 @@
       }, attempt >= WARN_AFTER ? 5000 : 800);
     };
     let res;
-    try { res = await api('/api/connect', { ip: p.ip, name: p.name, retry: attempt > 1 }); }
+    try { res = await api('/api/connect', { ip: p.ip, name: p.name }, request.signal); }
     catch (_) { again(); return; }
+    finally { if (dialRequest === request) dialRequest = null; }
     if (generation !== dialGeneration) return;
     if (res && res.needsTrust && res.pin) {
       showRemote(false);
@@ -1382,13 +1387,13 @@
         if (finite(m.width) && m.width > 0 && m.width <= 16384) out.width = m.width;
         if (finite(m.height) && m.height > 0 && m.height <= 16384) out.height = m.height;
         if (finite(m.bar) && m.bar >= 0 && m.bar <= 1024) out.bar = m.bar;
-        if (typeof m.extend === 'boolean') out.extend = m.extend;
+        if (typeof m.edgeToEdge === 'boolean') out.edgeToEdge = m.edgeToEdge;
         return out;
       }
       case 'pair': case 'plain': case 'haptic':
         return { type: m.type };
       case 'remote_keyboard':
-        return { type: 'remote_keyboard', active: m.active === true };
+        return { type: 'remote_keyboard', active: m.active === true, show: m.show === true, dismiss: m.dismiss === true };
       case 'native_keyboard':
         return { type: 'native_keyboard', show: m.show === true };
       case 'status_bar':
@@ -1927,7 +1932,7 @@
   }
   $('add-device-back').addEventListener('click', backFromPairing);
   $('pair-cat-cancel').addEventListener('click', backFromPairing);
-  $('hero-go')?.addEventListener('click', () => { if (heroLead && !heroLead.cached) connect(heroLead); });
+  $('hero-go')?.addEventListener('click', () => { if (heroLead && (!heroLead.cached || knownPins.has(heroLead.ip))) connect(heroLead); });
   function closePrefs() {
     togglePrefs(false);
     $(addingDevice ? 'connection-heading' : 'open-prefs').focus();
@@ -2078,7 +2083,7 @@
       applyDeviceSnapshot(snapshot);
       const status = phones.some(p => p.route === 'accountless') ? 'refreshedDevices' :
         { running: 'refreshedDevices', needs_login: 'signinOpen', needs_approval: 'tailApproval' }[state.state];
-      finishRefresh(automatic ? '' : status || 'refreshDevicesFailed');
+      finishRefresh(automatic || phones.some(p => p.checking) ? '' : status || 'refreshDevicesFailed');
       render();
     } catch (err) {
       if (request === refreshRequest) {

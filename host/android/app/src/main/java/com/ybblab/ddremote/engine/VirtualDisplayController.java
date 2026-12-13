@@ -1104,7 +1104,8 @@ final class VirtualDisplayController {
             event.setSource(InputDevice.SOURCE_KEYBOARD);
             try {
                 setInputEventDisplayId(event, id);
-                return injectInputEventOnce(event, INJECT_ASYNC) || fail("key injection refused");
+                // Apply a cursor move or deletion before the next IME commit reaches the editor.
+                return injectInputEventOnce(event, INJECT_WAIT) || fail("key injection refused");
             } catch (Throwable t) {
                 return fail(safeMessage(t));
             }
@@ -1253,8 +1254,13 @@ final class VirtualDisplayController {
     boolean compose(String text, IRemoteTextInput ime) throws android.os.RemoteException {
         int id = getDisplayId();
         if (!acceptsInteractive(id)) return false;
-        int result = typeThroughKeyboard(ime, id, text == null ? "" : text, true);
-        return result != RemoteInputMethod.REJECTED || fail("text_commit_failed");
+        boolean clearing = text == null || text.isEmpty();
+        if (clearing) {
+            // Clearing belongs to the current connection. A newly selected keyboard has nothing to clear.
+            return ime == null || sendToKeyboard(ime, id, "", true) != RemoteInputMethod.REJECTED
+                    || fail("text_commit_failed");
+        }
+        return typeThroughKeyboard(ime, id, text, true) == RemoteInputMethod.COMMITTED || fail("text_commit_failed");
     }
 
     /**

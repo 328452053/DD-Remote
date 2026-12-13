@@ -8,6 +8,14 @@
 All notable changes to DD-Remote are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.1]
+
+- Paired devices show more accurate online status. The controller verifies the device and checks for a working route before connecting.
+- The controller tries to recover automatically when video is missing, frozen, or unexpectedly black.
+- Improved remote Pinyin input, text selection, and cursor movement. Tap a remote text field to open the iPhone or iPad keyboard.
+
+When upgrading from 0.3.0, update both the Android host and the controller. The iPhone and iPad package requires self-signing. The self-signed Windows and macOS installers may trigger system warnings. The macOS installer has not been notarized by Apple.
+
 ## [0.3.0]
 
 - **Automatic online status for paired devices.** The controller checks when you open it, return to it, or regain network access. Each device updates as soon as it responds. You can select Connect while the check is in progress.

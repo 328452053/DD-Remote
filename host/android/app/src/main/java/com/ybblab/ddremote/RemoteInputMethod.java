@@ -4,6 +4,7 @@
 package com.ybblab.ddremote;
 
 import android.inputmethodservice.InputMethodService;
+import android.text.InputType;
 import android.view.Display;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -26,7 +27,34 @@ public final class RemoteInputMethod extends InputMethodService {
     public static final int COMMITTED = 1;
     public static final int REJECTED = 2;
 
-    private record Target(int displayId, int uid, String packageName, InputConnection connection) {}
+    private static final class Target {
+        final int displayId;
+        final int uid;
+        final String packageName;
+        final InputConnection connection;
+        private boolean hasComposition;
+
+        Target(int displayId, int uid, String packageName, InputConnection connection) {
+            this.displayId = displayId;
+            this.uid = uid;
+            this.packageName = packageName;
+            this.connection = connection;
+        }
+
+        synchronized int commit(String text) {
+            if (!connection.commitText(text, 1)) return REJECTED;
+            hasComposition = false;
+            return COMMITTED;
+        }
+
+        synchronized int compose(String text) {
+            // An empty composition can replace a selection if this editor never received marked text.
+            if (text.isEmpty() && !hasComposition) return COMMITTED;
+            if (!connection.setComposingText(text, 1)) return REJECTED;
+            hasComposition = !text.isEmpty();
+            return COMMITTED;
+        }
+    }
 
     private static volatile Target target;
     private static final Set<ShowListener> showListeners = new CopyOnWriteArraySet<>();
@@ -47,8 +75,8 @@ public final class RemoteInputMethod extends InputMethodService {
     // session is invalidated by Android and must never be retried against a newly focused editor.
     private static Target targetFor(int displayId, int uid, String packageName) {
         Target current = target;
-        if (displayId <= Display.DEFAULT_DISPLAY || current == null || current.displayId() != displayId
-                || current.uid() != uid || !packageName.equals(current.packageName())) return null;
+        if (displayId <= Display.DEFAULT_DISPLAY || current == null || current.displayId != displayId
+                || current.uid != uid || !packageName.equals(current.packageName)) return null;
         return current;
     }
 
@@ -56,14 +84,14 @@ public final class RemoteInputMethod extends InputMethodService {
     static int commit(int displayId, int uid, String packageName, String text) {
         Target current = targetFor(displayId, uid, packageName);
         if (current == null) return NO_TARGET;
-        return current.connection().commitText(text, 1) ? COMMITTED : REJECTED;
+        return current.commit(text);
     }
 
     /** Shows the text the controller's input method is composing; empty text removes it. */
     static int compose(int displayId, int uid, String packageName, String text) {
         Target current = targetFor(displayId, uid, packageName);
         if (current == null) return NO_TARGET;
-        return current.connection().setComposingText(text, 1) ? COMMITTED : REJECTED;
+        return current.compose(text);
     }
 
     @Override
@@ -72,9 +100,17 @@ public final class RemoteInputMethod extends InputMethodService {
         Display display = getDisplay();
         InputBinding binding = getCurrentInputBinding();
         InputConnection connection = getCurrentInputConnection();
-        target = display != null && display.getDisplayId() > Display.DEFAULT_DISPLAY
+        Target current = display != null && display.getDisplayId() > Display.DEFAULT_DISPLAY
                 && binding != null && connection != null && info != null && info.packageName != null
                 ? new Target(display.getDisplayId(), binding.getUid(), info.packageName, connection) : null;
+        target = current;
+        // Some editors establish an input connection without asking Android to show an input view.
+        // A restart (for example after committing text) must not reopen a keyboard the user dismissed.
+        if (current != null && !restarting && info.inputType != InputType.TYPE_NULL) requestKeyboard(current);
+    }
+
+    private static void requestKeyboard(Target current) {
+        for (ShowListener listener : showListeners) listener.onShow(current.displayId, current.packageName);
     }
 
     @Override
@@ -111,8 +147,8 @@ public final class RemoteInputMethod extends InputMethodService {
             return super.onShowInputRequested(flags, configChange);
         }
         Target current = target;
-        if (!configChange && current != null && current.displayId() == display.getDisplayId()) {
-            for (ShowListener listener : showListeners) listener.onShow(current.displayId(), current.packageName());
+        if (!configChange && current != null && current.displayId == display.getDisplayId()) {
+            requestKeyboard(current);
         }
         return false;
     }

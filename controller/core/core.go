@@ -119,6 +119,8 @@ type hub struct {
 	lan                map[string]lanDevice
 	accountless        map[string]phone
 	presence           map[string]time.Time
+	presenceChecking   map[string]bool
+	presenceChecked    map[string]bool
 	presenceGeneration uint64
 	presenceWake       chan struct{}
 	presenceChecks     chan chan struct{}
@@ -132,7 +134,8 @@ func newHub(version string) *hub {
 	return &hub{
 		version: version, state: map[string]string{"state": "starting"}, phones: []phone{},
 		lan: map[string]lanDevice{}, accountless: map[string]phone{}, clients: map[chan []byte]struct{}{},
-		presence: map[string]time.Time{}, presenceWake: make(chan struct{}, 1),
+		presence: map[string]time.Time{}, presenceChecking: map[string]bool{}, presenceChecked: map[string]bool{},
+		presenceWake:  make(chan struct{}, 1),
 		tailnetChecks: make(chan chan bool), tailnetDone: make(chan struct{}),
 	}
 }
@@ -187,6 +190,18 @@ func (h *hub) snapshotLocked() []byte {
 		listed[p.IP] = true
 		p.Discoverable = p.Route != "accountless" && p.Online
 		p.Online = now.Before(h.presence[p.IP])
+		p.Checking = !p.Online && h.presenceChecking[p.IP]
+	}
+	for ip := range h.presenceChecking {
+		if !listed[ip] {
+			listed[ip] = true
+			p := phone{IP: ip, Online: now.Before(h.presence[ip])}
+			p.Checking = !p.Online
+			if addr, _ := netip.ParseAddr(ip); lanAddress(addr) {
+				p.Route = "lan"
+			}
+			phones = append(phones, p)
+		}
 	}
 	for ip, until := range h.presence {
 		addr, _ := netip.ParseAddr(ip)
@@ -758,7 +773,7 @@ func shellHandler(h *hub, key, shellHost, shellOrigin string, proxies *proxySet,
 		if h.presenceChecks != nil {
 			// A foreground refresh should return what has answered. Slower probes keep running in the
 			// background and publish their results to the same list.
-			probe, stopProbe := context.WithTimeout(ctx, 4*time.Second)
+			probe, stopProbe := context.WithTimeout(ctx, presenceRefreshWait)
 			defer stopProbe()
 			presenceDone = make(chan struct{})
 			go func() {
@@ -974,12 +989,12 @@ func shellHandler(h *hub, key, shellHost, shellOrigin string, proxies *proxySet,
 		}
 		var body struct {
 			IP, Name string
-			Retry    bool
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
 			http.Error(w, "invalid device", http.StatusBadRequest)
 			return
 		}
+		body.IP = strings.TrimSpace(body.IP)
 		if !h.hasPhone(body.IP) && proxies.pinFor(body.IP) == "" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
@@ -1006,25 +1021,33 @@ func shellHandler(h *hub, key, shellHost, shellOrigin string, proxies *proxySet,
 				return
 			}
 		}
+		id, _ := netip.ParseAddr(body.IP)
+		expected := proxies.pinFor(body.IP)
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		target := proxies.findRoute(ctx, id, body.IP, expected, true)
+		cancel()
+		if target == nil || expected == "" || expected != proxies.pinFor(body.IP) {
+			// Report a changed key only for the address the owner chose and when no trusted route worked.
+			check, stop := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+			if key, err := proxies.probeKey(check, body.IP); err == nil && key != expected && expected == proxies.pinFor(body.IP) {
+				h.push(map[string]any{"type": "pin_mismatch", "ip": body.IP, "name": body.Name, "oldPin": expected, "newPin": key})
+			}
+			stop()
+			w.WriteHeader(http.StatusBadGateway)
+			json.NewEncoder(w).Encode(map[string]any{"error": "phone_unreachable"})
+			return
+		}
 		port, proxyKey, err := proxies.open(body.IP, body.Name)
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
 			return
 		}
-		id, _ := netip.ParseAddr(strings.TrimSpace(body.IP))
-		if body.Retry {
-			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-			defer cancel()
-			proxies.reroute(ctx, body.IP)
-		} else if accountlessPrefix.Contains(id) || !h.hasPhone(body.IP) {
-			// Try the saved address immediately while checking for a better route in the background.
-			targetIP := body.IP
-			go func() {
-				rctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				proxies.reroute(rctx, targetIP)
-			}()
+		proxies.mu.Lock()
+		p := proxies.byIP[id]
+		proxies.mu.Unlock()
+		if p != nil {
+			proxies.setRoute(id, p, target)
 		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"url":      fmt.Sprintf("http://127.0.0.1:%d/_dd_auth?k=%s", port, url.QueryEscape(proxyKey)),
@@ -1163,6 +1186,7 @@ type phone struct {
 	Name         string `json:"name"`
 	IP           string `json:"ip"`
 	Online       bool   `json:"online"`
+	Checking     bool   `json:"checking,omitempty"`
 	Discoverable bool   `json:"discoverable,omitempty"`
 	TailnetPeer  bool   `json:"tailnetPeer,omitempty"`
 	Route        string `json:"route,omitempty"`

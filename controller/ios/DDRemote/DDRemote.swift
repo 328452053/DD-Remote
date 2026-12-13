@@ -75,6 +75,11 @@ final class CoreHost: NSObject, DdcoreHostProtocol {
 /// keyboard and input methods (Chinese, Japanese, dictation) work as in any app, without a web form's keyboard bar.
 private final class KeyProxy: UITextField {
     var onDeleteEmpty: (() -> Void)?
+    var onMoveCursor: ((String, Bool) -> Void)?
+    private static let cursorKeys = [
+        UIKeyCommand.inputLeftArrow: "ArrowLeft", UIKeyCommand.inputRightArrow: "ArrowRight",
+        UIKeyCommand.inputUpArrow: "ArrowUp", UIKeyCommand.inputDownArrow: "ArrowDown",
+    ]
 
     override func deleteBackward() {
         if (text ?? "").isEmpty { onDeleteEmpty?() }
@@ -86,8 +91,27 @@ private final class KeyProxy: UITextField {
         set {}
     }
 
-    // Nothing in it is ever selected, copied or looked up.
-    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
+    override var keyCommands: [UIKeyCommand]? {
+        guard markedTextRange == nil else { return super.keyCommands }
+        let commands = Self.cursorKeys.keys.flatMap { key in
+            [UIKeyModifierFlags(), .shift].map { modifiers in
+                let command = UIKeyCommand(input: key, modifierFlags: modifiers, action: #selector(moveRemoteCursor(_:)))
+                command.wantsPriorityOverSystemBehavior = true
+                return command
+            }
+        }
+        return commands + (super.keyCommands ?? [])
+    }
+
+    @objc private func moveRemoteCursor(_ command: UIKeyCommand) {
+        guard markedTextRange == nil, let input = command.input, let key = Self.cursorKeys[input] else { return }
+        onMoveCursor?(key, command.modifierFlags.contains(.shift))
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(moveRemoteCursor(_:)) { return markedTextRange == nil }
+        return action == #selector(paste(_:)) && super.canPerformAction(action, withSender: sender)
+    }
 }
 
 final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate, NetServiceBrowserDelegate, NetServiceDelegate, UITextFieldDelegate {
@@ -171,8 +195,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
             web.topAnchor.constraint(equalTo: root.topAnchor),
         ]
         NSLayoutConstraint.activate(safeEdges + [keyboardBottom])
-        keyProxy.alpha = 0.01
-        keyProxy.isUserInteractionEnabled = false
+        // UIKit requires an interactive field to become first responder. Keep it behind the web view
+        // so it never intercepts taps or shows a second caret.
+        keyProxy.textColor = .clear
+        keyProxy.tintColor = .clear
         keyProxy.accessibilityElementsHidden = true
         keyProxy.autocorrectionType = .no
         keyProxy.autocapitalizationType = .none
@@ -187,7 +213,8 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         keyProxy.delegate = self
         keyProxy.addTarget(self, action: #selector(keyProxyChanged), for: .editingChanged)
         keyProxy.onDeleteEmpty = { [weak self] in self?.sendNativeInput(["key": "Backspace"]) }
-        root.addSubview(keyProxy)
+        keyProxy.onMoveCursor = { [weak self] key, shift in self?.sendNativeInput(["key": key, "shift": shift]) }
+        root.insertSubview(keyProxy, belowSubview: web)
         // Until the app's page has drawn, the app's name shows where the page will be, as a native app starts.
         root.addSubview(cover)
         cover.backgroundColor = canvasColor

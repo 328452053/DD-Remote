@@ -14,9 +14,12 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"tailscale.com/net/tsaddr"
 )
 
 const presenceLease = 15 * time.Second
+const presenceRefreshWait = 10 * time.Second
 
 type presenceResult uint8
 
@@ -24,6 +27,7 @@ const (
 	presenceUnconfirmed presenceResult = iota
 	presenceConfirmed
 	presenceRejected
+	presenceUnpaired
 )
 
 var errPresenceKey = errors.New("presence host key did not match")
@@ -50,6 +54,11 @@ func (h *hub) clearPresence(ips ...string) {
 	h.presenceGeneration++
 	changed := false
 	for _, ip := range ips {
+		if h.presenceChecking[ip] {
+			delete(h.presenceChecking, ip)
+			changed = true
+		}
+		delete(h.presenceChecked, ip)
 		if _, ok := h.presence[ip]; ok {
 			delete(h.presence, ip)
 			changed = true
@@ -71,6 +80,7 @@ func (h *hub) wakePresence() {
 func (h *hub) watchPresence(ctx context.Context, targets func() []string, check func(context.Context, string) presenceResult) {
 	var refresh chan struct{}
 	for ctx.Err() == nil {
+		addresses := targets()
 		h.mu.Lock()
 		now := time.Now()
 		generation := h.presenceGeneration
@@ -81,39 +91,49 @@ func (h *hub) watchPresence(ctx context.Context, targets func() []string, check 
 				changed = true
 			}
 		}
+		for _, ip := range addresses {
+			if refresh != nil || !h.presenceChecked[ip] {
+				h.presenceChecking[ip] = true
+				changed = true
+			}
+		}
 		if changed {
 			h.publishSnapshotLocked()
 		}
 		h.mu.Unlock()
 
 		var checks sync.WaitGroup
-		for _, ip := range targets() {
+		for _, ip := range addresses {
 			checks.Go(func() {
-				timeout := 4 * time.Second
-				addr, _ := netip.ParseAddr(ip)
-				if accountlessPrefix.Contains(addr) {
-					// A cold Tailcat path needs relay registration, a WireGuard handshake, and HTTPS. Keep
-					// the first attempt alive through retransmits instead of repeatedly cutting it short.
-					timeout = 9 * time.Second
-				}
-				probe, cancel := context.WithTimeout(ctx, timeout)
+				probe, cancel := context.WithTimeout(ctx, presenceTimeout(ip))
 				defer cancel()
 				result := check(probe, ip)
 				h.mu.Lock()
 				defer h.mu.Unlock()
+				checking := h.presenceChecking[ip]
+				delete(h.presenceChecking, ip)
 				if h.presenceGeneration != generation || ctx.Err() != nil {
+					if checking {
+						h.publishSnapshotLocked()
+					}
 					return
 				}
+				h.presenceChecked[ip] = true
 				// Publish each answer as it arrives. A timeout keeps the last confirmed lease; an identity
 				// or authorization rejection invalidates it immediately.
 				switch result {
 				case presenceConfirmed:
-					h.markPresentLocked(ip, time.Now())
-				case presenceRejected:
+					now := time.Now()
+					checking = checking || !now.Before(h.presence[ip])
+					h.presence[ip] = now.Add(presenceLease)
+				case presenceRejected, presenceUnpaired:
 					if _, ok := h.presence[ip]; ok {
 						delete(h.presence, ip)
-						h.publishSnapshotLocked()
+						checking = true
 					}
+				}
+				if checking {
+					h.publishSnapshotLocked()
 				}
 			})
 		}
@@ -133,6 +153,15 @@ func (h *hub) watchPresence(ctx context.Context, targets func() []string, check 
 		}
 		timer.Stop()
 	}
+}
+
+func presenceTimeout(ip string) time.Duration {
+	addr, _ := netip.ParseAddr(ip)
+	if accountlessPrefix.Contains(addr) {
+		// The first attempt includes relay registration, a WireGuard handshake, and HTTPS.
+		return 9 * time.Second
+	}
+	return 6 * time.Second
 }
 
 func (h *hub) refreshPresence(ctx context.Context) bool {
@@ -156,16 +185,20 @@ func (ps *proxySet) presenceTargets() []string {
 	ps.mu.Unlock()
 	ps.hub.mu.Lock()
 	phones := ps.hub.phonesLocked()
+	tailnet := ps.hub.state["state"]
 	ps.hub.mu.Unlock()
 	active := make(map[string]bool, len(phones))
 	for _, p := range phones {
 		active[p.IP] = true
 	}
 	targets := make([]string, 0, len(pins))
-	for ip := range pins {
+	for ip, pin := range pins {
 		addr, _ := netip.ParseAddr(ip)
 		// A paired LAN address can answer before discovery. dialLan still requires an attached local subnet.
-		if active[ip] || lanAddress(addr) {
+		if ps.tokens != nil && ps.tokens.get(pin) == "" {
+			continue
+		}
+		if active[ip] || lanAddress(addr) || (tsaddr.IsTailscaleIP(addr) && (tailnet == "starting" || tailnet == "running")) {
 			targets = append(targets, ip)
 		}
 	}
@@ -177,8 +210,28 @@ func (ps *proxySet) checkPresence(ctx context.Context, ip string) presenceResult
 	pin := ps.pinFor(ip)
 	token := ps.tokens.get(pin)
 	if token == "" {
-		return presenceRejected
+		return presenceUnpaired
 	}
+	result := ps.awaitPresence(ctx, ip, pin, token)
+	if ps.pinFor(ip) != pin || ps.tokens.get(pin) != token {
+		return presenceUnconfirmed
+	}
+	return result
+}
+
+// An unavailable route can fail immediately while the phone or the local network is still waking up.
+// Retry transient errors within the caller's deadline. An authorization or key failure is conclusive.
+func (ps *proxySet) awaitPresence(ctx context.Context, ip, pin, token string) presenceResult {
+	for ctx.Err() == nil {
+		if result := ps.probePresence(ctx, ip, pin, token); result != presenceUnconfirmed {
+			return result
+		}
+		sleepCtx(ctx, 750*time.Millisecond)
+	}
+	return presenceUnconfirmed
+}
+
+func (ps *proxySet) probePresence(ctx context.Context, ip, pin, token string) presenceResult {
 	addr, target, err := phoneTarget(ip)
 	if err != nil {
 		return presenceRejected
@@ -217,11 +270,8 @@ func (ps *proxySet) checkPresence(ctx context.Context, ip string) presenceResult
 		return presenceUnconfirmed
 	}
 	defer res.Body.Close()
-	if ps.pinFor(ip) != pin || ps.tokens.get(pin) != token {
-		return presenceUnconfirmed
-	}
 	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-		return presenceRejected
+		return presenceUnpaired
 	}
 	if res.StatusCode == http.StatusNoContent {
 		return presenceConfirmed

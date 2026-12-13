@@ -207,7 +207,6 @@
   const WALLPAPER_PRESETS = ['cobalt', 'obsidian', 'aurora', 'iris', 'sunset', 'glacier'];
   const CUSTOM_WALLPAPER = /^c-[0-9a-f]{16}$/;
   const MAX_CUSTOM_WALLPAPERS = 6;
-  const PICTURE_HOLD_MS = 3000;
   const EDGE_SAMPLES = 16, EDGE_BLACK = { css: 'rgb(0, 0, 0)', luma: 0 };
   let customWallpapers = [];
   let settingsPage = 'root';
@@ -422,7 +421,7 @@
     else if (value) localStorage.setItem('dd-remote-token', value);
     else localStorage.removeItem('dd-remote-token');
   }
-  let stopped = false, hasRenderedFrame = false, pictureHoldUntil = 0;
+  let stopped = false, hasRenderedFrame = false;
   let pendingJpeg = null, decodingJpeg = false, homeVideoGeneration = 0;
   let engineRecovering = false;
   let engineReason = ''; // 'access' while the phone has no way to start its engine.
@@ -434,6 +433,8 @@
   let pingTimer = null, statusTimer = null, pollTimer = null, reconnectTimer = null;
   let fallbackRequest = null;
   let frameCounter = 0, fpsWindowStart = performance.now(), lastPaintAt = 0;
+  let videoExpectedSince = 0, lastPreviewAt = -Infinity, previewRequest = null, blackSince = null;
+  let pictureSampler = null;
   let preferH264 = typeof VideoDecoder === 'function' && typeof EncodedVideoChunk === 'function';
   let temporaryJpeg = false;
   const decoders = new Map(); // Each path keeps its own references while the direct stream is being tried.
@@ -666,9 +667,13 @@
     const { frame: videoFrame, source, transport } = pending;
     try {
       if (engineRecovering || (localHomeShown && !localHomeLeaving) ||
-          decoders.get(transport) !== source || !acceptsVideo(transport) ||
-          holdingPicture(videoFrame.displayWidth, videoFrame.displayHeight)) return;
-      drawPicture(videoFrame, videoFrame.displayWidth, videoFrame.displayHeight);
+          decoders.get(transport) !== source || !acceptsVideo(transport)) return;
+      try {
+        drawPicture(videoFrame, videoFrame.displayWidth, videoFrame.displayHeight);
+      } catch (_) {
+        decoderFailed(source, transport);
+        return;
+      }
       lastPaintedPts = videoFrame.timestamp;
       directFrameProbeAt = 0;
       if (transport === 'rtc' && !rtcVideoCommitted && out.send(JSON.stringify({ type: 'video_route', route: 'rtc' }))) {
@@ -680,20 +685,6 @@
     } finally {
       videoFrame.close();
     }
-  }
-
-  // A new session shows its picture only in its final shape: the mobile window has gone edge to edge, the virtual
-  // screen has been resized to fit, and frames of the earlier size have stopped. Drawing those first makes the
-  // picture flash and jump. A size the phone does not take, or a slow phone, releases the hold after a while.
-  function holdingPicture(width, height) {
-    if (performance.now() >= pictureHoldUntil) return false;
-    if (touchController && document.documentElement.classList.contains('ios-app') && !edgeToEdge) return true;
-    if (!width || !height || Math.abs(width / height - displayW / displayH) > .02) return true;
-    if (!fitScreen) return false;
-    const size = fitSize();
-    if (!size) return false;
-    const tolerance = 2 * (window.devicePixelRatio || 1);
-    return Math.abs(size.w - displayW) > tolerance || Math.abs(size.h - displayH) > tolerance;
   }
 
   function drawPicture(image, width, height) {
@@ -1004,6 +995,10 @@
   }
 
   function closeTransport() {
+    previewRequest?.abort();
+    previewRequest = null;
+    lastPreviewAt = -Infinity;
+    blackSince = null;
     clearLocalHome();
     pendingJpeg = null;
     resetAudioPlayback();
@@ -1140,7 +1135,6 @@
         if (next.transport === 'ws') {
           if (next.socket !== mediaWs || !acceptsVideo('ws') || next.h264Pts !== lastPaintedPts) continue;
         } else if (live() || canResumeDirect()) continue;
-        if (holdingPicture(bitmap.width, bitmap.height)) continue;
         drawPicture(bitmap, bitmap.width, bitmap.height);
         picturePresented(next.transport, next.transport === 'ws' ? 'JPEG' : 'HTTP');
       } catch (_) {
@@ -1711,7 +1705,6 @@
         setDisplaySize(msg.width, msg.height);
         if (msg.type === 'status') scheduleFit();
         if (typeof msg.home === 'boolean') setPhoneHome(msg.home);
-        if (msg.type === 'display_result' && !msg.ok) pictureHoldUntil = 0;
         if (msg.type === 'display_result') { $('error').textContent = msg.ok ? '' : words.sizeFailed; if (!msg.ok) setTimeout(() => { $('error').textContent = ''; }, 4000); }
       }
       if (msg.type === 'video_config') {
@@ -1744,16 +1737,19 @@
         if (workspace.hidden || screenLocked || engineRecovering || !$('settings').hidden ||
             workspace.classList.contains('home-active')) return;
         if (nativeKeyboard) {
-          if (!nativeKeyboardShown) tellHost({ type: 'native_keyboard', show: true });
-        } else if (keyboardInset !== null && !(keyboardInset > 0)) {
-          imeInput.focus({ preventScroll: true });
-          tellHost({ type: 'remote_keyboard', active: true, show: true });
+          if (nativeKeyboardShown) layoutKeyboard(); // Focus moved to another field with the keyboard still up.
+          else tellHost({ type: 'native_keyboard', show: true });
+        } else if (keyboardInset !== null) {
+          if (!(keyboardInset > 0) || document.activeElement !== imeInput) openRemoteKeyboard();
+          else layoutKeyboard();
         }
         return;
       }
       if (msg.type === 'ack' && msg.op === 'compose') {
-        hostComposes = false;
-        if (composeText) showLocalComposition();
+        if (msg.ok === false && composeText) {
+          hostComposes = false;
+          showLocalComposition();
+        }
         return;
       }
       if (typeof msg.leakedToDefaultDisplay === 'boolean') {
@@ -1802,7 +1798,7 @@
       wsVideoProbeAt = now;
       requestKeyFrame('ws');
     } else if (now - wsVideoProbeAt >= VIDEO_KEYFRAME_TIMEOUT_MS) {
-      if (linkKind === null || linkKind === 'opening') setLink('picture');
+      if (now - lastPreviewAt > 6000 && (linkKind === null || linkKind === 'opening')) setLink('picture');
       connectVideoSocket();
     }
   }
@@ -1839,6 +1835,15 @@
       else mediaWs.send('ping');
     }
     probeWebSocketVideo(now, !engineRecovering && expectingVideo);
+    if (live() && !engineRecovering && expectingVideo && !document.hidden) {
+      const stalled = now - Math.max(videoExpectedSince, lastPaintAt) > (hasRenderedFrame ? 6500 : 3500);
+      // A decoded frame can still leave a black canvas. Compare it with an independently captured JPEG
+      // before switching codecs, so an app that is actually drawing black keeps its normal video path.
+      if (preferH264 && videoTransport && !stalled && isBlackPicture(canvas)) blackSince ??= now;
+      else blackSince = null;
+      if (stalled || (blackSince !== null && now - blackSince >= 1500)) recoverPicture(now, !stalled);
+      if (stalled && !hasRenderedFrame && linkKind === 'opening') setLink('picture');
+    }
     if (lastFps && now - lastPaintAt > 2000) { lastFps = 0; showStats(); }
     if (!engineRecovering && preferH264 && frameRecoverySince && expectingVideo) {
       const waiting = now - frameRecoverySince;
@@ -2052,7 +2057,7 @@
         if (msg.engineRecovering === true) {
           showEngineRecovery(msg.engineReason || '');
         } else if (!resumed || linkKind === 'lost' || linkKind === 'failed') {
-          if (!hasRenderedFrame) pictureHoldUntil = performance.now() + PICTURE_HOLD_MS;
+          videoExpectedSince = lastControlAt;
           setLink('opening');
           if (preferH264) frameRecoverySince = lastControlAt;
         }
@@ -2108,6 +2113,57 @@
   function stopFallbackPoll() {
     fallbackRequest?.abort();
     fallbackRequest = null;
+  }
+
+  function isBlackPicture(image) {
+    if (!image.width || !image.height) return false;
+    if (!pictureSampler) {
+      const sample = document.createElement('canvas');
+      sample.width = 8;
+      sample.height = 6;
+      pictureSampler = sample.getContext('2d', { willReadFrequently: true });
+    }
+    if (!pictureSampler?.getImageData) return false;
+    try {
+      pictureSampler.clearRect(0, 0, 8, 6);
+      pictureSampler.drawImage(image, 0, 0, 8, 6);
+      const pixels = pictureSampler.getImageData(0, 0, 8, 6).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > 8 || pixels[i + 1] > 8 || pixels[i + 2] > 8) return false;
+      }
+      return true;
+    } catch (_) { return false; }
+  }
+
+  let lastPreviewRequestAt = -Infinity;
+  async function recoverPicture(now, checkBlack) {
+    if (previewRequest || now - lastPreviewRequestAt < (checkBlack ? 5000 : 1800)) return;
+    const request = previewRequest = new AbortController();
+    lastPreviewRequestAt = now;
+    const generation = homeVideoGeneration, socket = ws, previousPaint = lastPaintAt;
+    const deadline = setTimeout(() => request.abort(), 4000);
+    let bitmap;
+    try {
+      const response = await api('/api/frame', 'GET', undefined, request.signal);
+      bitmap = await createImageBitmap(await response.blob());
+      if (request.signal.aborted || ws !== socket || !live() || engineRecovering || screenLocked ||
+          generation !== homeVideoGeneration || (localHomeShown && !localHomeLeaving)) return;
+      if (checkBlack ? !preferH264 || blackSince === null || !isBlackPicture(canvas) || isBlackPicture(bitmap)
+                     : lastPaintAt !== previousPaint) return;
+      drawPicture(bitmap, bitmap.width, bitmap.height);
+      lastPreviewAt = performance.now();
+      hasRenderedFrame = true;
+      if (localHomeLeaving) finishLeavingHome();
+      if (checkBlack) fallbackToJpeg();
+      setLink(null);
+      state(words.connected, true);
+    } catch (_) {
+      // Keep the last picture and let the streaming recovery continue.
+    } finally {
+      clearTimeout(deadline);
+      bitmap?.close();
+      if (previewRequest === request) previewRequest = null;
+    }
   }
 
   async function scheduleFallbackPoll() {
@@ -2468,7 +2524,7 @@
     const visible = keyboardInset > 0 && (document.activeElement === imeInput || nativeKeyboardShown);
     workspace.classList.toggle('ime-visible', visible);
     let pan = 0;
-    if (visible && nativeKeyboardShown && edgeToEdge && !workspace.classList.contains('home-active')) {
+    if (visible && edgeToEdge && !workspace.classList.contains('home-active')) {
       const view = workspace.getBoundingClientRect();
       const picture = screen.getBoundingClientRect();
       // Undo the existing pan before measuring the selected spot. Keep the Android display and touch scale fixed.
@@ -2495,16 +2551,19 @@
   }
   window.addEventListener('resize', layoutKeyboard);
 
+  function openRemoteKeyboard() {
+    imeInput.focus({ preventScroll: true });
+    if (keyboardInset !== null) tellHost({ type: 'remote_keyboard', active: true, show: true });
+  }
+
   keyboard.addEventListener('pointerdown', e => e.preventDefault());
   keyboard.addEventListener('click', () => {
     if (nativeKeyboard) { tellHost({ type: 'native_keyboard', show: !nativeKeyboardShown }); return; }
-    if (document.activeElement === imeInput || workspace.classList.contains('ime-visible')) {
+    const active = document.activeElement === imeInput;
+    if (keyboardInset === null ? active : workspace.classList.contains('ime-visible')) {
       imeInput.blur();
       if (keyboardInset > 0) tellHost({ type: 'remote_keyboard', active: true, dismiss: true });
-    } else {
-      imeInput.focus({ preventScroll: true });
-      if (keyboardInset !== null) tellHost({ type: 'remote_keyboard', active: true, show: true });
-    }
+    } else openRemoteKeyboard();
   });
   imeInput.addEventListener('focus', () => {
     keyboard.setAttribute('aria-pressed', 'true');
@@ -2561,13 +2620,28 @@
 
   // Text still being composed (pinyin, a word Gboard has not finished) shows in the phone's editor as it is typed.
   // Only when the phone cannot show it does this page show it beside the cursor instead.
-  let hostComposes = true, composeText = '';
+  let hostComposes = true, composeText = '', remoteComposition = false;
   function sendCompose(text) {
-    composeText = text.slice(0, TEXT_PART);
-    if (!hostComposes) { showLocalComposition(); return; }
-    const channel = inputChannel();
-    if (!channel || screenLocked) return;
-    out.send(JSON.stringify({ type: 'compose', text: composeText }), channel);
+    composeText = text.slice(0, TEXT_PART).replace(/[\uD800-\uDBFF]$/u, '');
+    const message = JSON.stringify({ type: 'compose', text: composeText });
+    if (!composeText) {
+      if (remoteComposition && !screenLocked) out.send(message);
+      remoteComposition = false;
+      hideLocalComposition();
+      return;
+    }
+    if (hostComposes && !screenLocked && out.send(message)) {
+      remoteComposition = true;
+    } else {
+      hostComposes = false;
+      showLocalComposition();
+    }
+  }
+  function finishComposition(text) {
+    if (!text) { sendCompose(''); return; }
+    composeText = '';
+    remoteComposition = false;
+    commitText(text);
   }
   function showLocalComposition() {
     if (keyboardInset === null && !nativeKeyboard) {
@@ -2592,7 +2666,7 @@
     if (typeof m.shown === 'boolean') {
       nativeKeyboardShown = m.shown;
       keyboard.setAttribute('aria-pressed', String(m.shown));
-      if (!m.shown) imePreview.hidden = true;
+      if (!m.shown) sendCompose('');
       layoutKeyboard();
       return;
     }
@@ -2602,12 +2676,12 @@
       return;
     }
     if (typeof m.text === 'string') {
-      composeText = '';
-      commitText(m.text);
+      finishComposition(m.text);
       return;
     }
-    const code = { Backspace: 67, Enter: 66 }[m.key];
-    if (code && inputChannel()) { sendKeyEv(code, true, 0, 0); sendKeyEv(code, false, 0, 0); }
+    if (['Backspace', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(m.key)) {
+      sendEditingKey(ANDROID_KEYS[m.key], m.shift === true ? 0x1 | 0x40 : 0);
+    }
   }
 
   imeInput.addEventListener('compositionstart', () => {
@@ -2624,16 +2698,15 @@
     // WebKit can dispatch a final input event for the same committed text in this turn.
     echoTimer = setTimeout(() => { compositionEcho = ''; }, 0);
     // Finished text replaces the composing text on the phone; nothing finished (Escape) removes it.
-    if (e.data) commitText(e.data);
-    else if (composeText) sendCompose('');
-    composeText = '';
-    hideLocalComposition();
+    finishComposition(e.data);
     resetImeInput();
   });
   imeInput.addEventListener('input', e => {
     if (composing || e.isComposing || e.inputType === 'insertCompositionText') return;
     const text = e.data ?? (keyboardInset === null ? imeInput.value : imeInput.value.replace(/^\u200b/, ''));
-    if (e.inputType.startsWith('insert') && e.inputType !== 'insertFromComposition' && text !== compositionEcho) commitText(text);
+    if (!forwardEditingInput(e.inputType) && (!e.inputType || e.inputType.startsWith('insert')) && text !== compositionEcho) {
+      commitText(text);
+    }
     compositionEcho = '';
     resetImeInput();
   });
@@ -2675,13 +2748,22 @@
     forwardedKeys.clear();
   });
 
+  function sendEditingKey(code, meta = 0) {
+    const channel = inputChannel();
+    // Android text fields track the modifier press itself for Shift+arrow selection.
+    if (meta & 1) sendKeyEv(ANDROID_KEYS.ShiftLeft, true, meta, 0, channel);
+    sendKeyEv(code, true, meta, 0, channel);
+    sendKeyEv(code, false, meta, 0, channel);
+    if (meta & 1) sendKeyEv(ANDROID_KEYS.ShiftLeft, false, 0, 0, channel);
+  }
+  function forwardEditingInput(type) {
+    const code = { deleteContentBackward: 67, deleteContentForward: 112, insertLineBreak: 66, insertParagraph: 66 }[type];
+    if (!code) return false;
+    sendEditingKey(code);
+    return true;
+  }
   imeInput.addEventListener('beforeinput', e => {
-    if (composing || e.isComposing) return;
-    const code = { deleteContentBackward: 67, deleteContentForward: 112, insertLineBreak: 66, insertParagraph: 66 }[e.inputType];
-    if (!code) return;
-    e.preventDefault();
-    sendKeyEv(code, true, 0, 0);
-    sendKeyEv(code, false, 0, 0);
+    if (!composing && !e.isComposing && e.cancelable && forwardEditingInput(e.inputType)) e.preventDefault();
   });
   let qualityPreset = 'ultra';
   try { qualityPreset = localStorage.getItem('dd-remote-quality') || qualityPreset; } catch (_) {}
@@ -3774,6 +3856,7 @@
       pendingVideoFrame = null;
       pendingChunks = [];
       localHomeLeaving = true;
+      videoExpectedSince = performance.now();
       if (preferH264) {
         frameRecoverySince = performance.now();
         retriedDecoder = false;
