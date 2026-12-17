@@ -8,6 +8,15 @@
 All notable changes to DD-Remote are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.2]
+
+- Improved reachability while locked or in Doze sleep: the Android host stays reachable across idle periods and recovers video cleanly when woken.
+- Fixed cases where the remote view stayed on the virtual desktop or went black after opening an app; closing an app from Task Manager now also force-stops it on the host.
+- Hardened security boundaries: restricted forwarded key events to safe typing and editing keys, isolated the Network ADB keypair from Wireless debugging, enforced strict proxy response header checks, and strengthened Wi-Fi reattach verification.
+- Improved cross-platform and device compatibility: fixed Unpair confirmation across all controllers, custom wallpaper picking on Android and macOS, high-refresh/foldable/tablet H.264 encoding and software-decode fallback, older WebView layouts, and audio resume after reconnect.
+
+When upgrading from 0.3.1, update both the host and controller apps. The iPhone and iPad package requires self-signing. Self-signed Windows and macOS installers may trigger system warnings, and the macOS installer has not been notarized by Apple.
+
 ## [0.3.1]
 
 - Paired devices show more accurate online status. The controller verifies the device and checks for a working route before connecting.

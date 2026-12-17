@@ -354,8 +354,15 @@
     return clean.length >= 12 ? clean.slice(0, 12).replace(/(.{4})(?=.)/g, '$1-') : '–';
   };
 
-  const key = new URLSearchParams(location.hash.slice(1)).get('k') || sessionStorage.getItem('k') || '';
-  if (key) sessionStorage.setItem('k', key);
+  const recallSession = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
+  const rememberSession = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) {} };
+  const setChildren = (el, ...nodes) => {
+    if (typeof el.replaceChildren === 'function') { el.replaceChildren(...nodes); return; }
+    el.textContent = '';
+    for (const node of nodes) el.appendChild(node);
+  };
+  const key = new URLSearchParams(location.hash.slice(1)).get('k') || recallSession('k') || '';
+  if (key) rememberSession('k', key);
   try {
     if (location.hash || location.search) history.replaceState(null, '', location.pathname || '/');
   } catch (_) {}
@@ -642,7 +649,7 @@
     list.dataset.rendered = signature;
     const focusedIP = list.contains(document.activeElement) ? document.activeElement?.dataset.ip : '';
     const rows = devices.map(p => phoneRow(p, last));
-    list.replaceChildren(...rows);
+    setChildren(list, ...rows);
     if (focusedIP) rows.find(row => row.dataset.ip === focusedIP)?.focus({ preventScroll: true });
   }
 
@@ -689,7 +696,7 @@
       const heroArt = $('hero-art');
       if (heroArt.dataset.art !== art.className) {
         heroArt.dataset.art = art.className;
-        heroArt.replaceChildren(art);
+        setChildren(heroArt, art);
       }
       $('hero-go').hidden = false;
       const canConnect = !lead.cached || knownPins.has(lead.ip);
@@ -775,7 +782,7 @@
 
   function renderReleaseNotes(notes) {
     const container = $('update-notes');
-    container.replaceChildren();
+    setChildren(container);
     container.dataset.lang = document.documentElement.lang;
     let list = null;
     for (const raw of notes.split('\n')) {
@@ -800,7 +807,8 @@
     if (!updateOffer || updateDialog.open) return;
     remember('dd-remote-announced-update', updateOffer.version);
     $('update-notes').dataset.lang = '';
-    updateDialog.showModal();
+    if (typeof updateDialog.showModal === 'function') updateDialog.showModal();
+    else { updateDialog.open = true; updateDialog.setAttribute('open', ''); }
     renderUpdates();
   }
 
@@ -808,7 +816,8 @@
     updateDialogGeneration++;
     updateDownload?.abort();
     if (updateMessage === 'opening') updateMessage = 'ready';
-    updateDialog.close();
+    if (typeof updateDialog.close === 'function') updateDialog.close();
+    else { updateDialog.open = false; updateDialog.removeAttribute('open'); }
   }
 
   function announceUpdateWhenIdle() {
@@ -1744,7 +1753,7 @@
       const signature = JSON.stringify([target, local.map(p => [p.ip, p.displayName || p.name])]);
       if (list.dataset.rendered !== signature) {
         list.dataset.rendered = signature;
-        list.replaceChildren(...local.map(p => {
+        setChildren(list, ...local.map(p => {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = 'row no-tile';
@@ -1760,7 +1769,7 @@
       }
     } else if (list.dataset.rendered) {
       list.dataset.rendered = '';
-      list.replaceChildren();
+      setChildren(list);
     }
     $('pair-target-bar').hidden = local.length !== 1;
     if (local.length === 1) {
@@ -1885,10 +1894,11 @@
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
       if (generation !== lanGeneration) { stream.getTracks().forEach(track => track.stop()); return; }
       lanCamera = stream;
-      preview.srcObject = stream;
       preview.hidden = false;
       $('lan-preview-wrap').hidden = false;
       $('lan-placeholder').hidden = true;
+      preview.srcObject = stream;
+      preview.play?.().catch(() => {});
       lanScanTimer = setInterval(() => {
         try {
           const invitation = decodeLanQR(preview, preview.videoWidth, preview.videoHeight);

@@ -61,6 +61,7 @@ func runAccountless(scanner *bufio.Scanner, dir, target, port, initialInterface 
 				Cmd, DefaultInterface string
 				Invite                string
 				Keys                  []key.NodePublic
+				Rebind                bool
 			}
 			if json.Unmarshal(scanner.Bytes(), &cmd) != nil {
 				continue
@@ -95,15 +96,10 @@ func runAccountless(scanner *bufio.Scanner, dir, target, port, initialInterface 
 				}
 				keys = next
 			case "network":
-				if cmd.DefaultInterface == "" {
-					// Android can briefly report no default route during a handoff. The next available route
-					// tells us whether to rebind, without interrupting a tunnel that can still recover in place.
-					continue
-				}
 				current, err := os.ReadFile(path)
-				if cmd.DefaultInterface != initialInterface || (err == nil && routeChanged(initial, current, initialInterface)) {
-					// Android's Go network monitor may miss the default-network change.
-					// Restart with the same identity and refresh the UDP sockets and relay connection.
+				if shouldRebindAccountless(cmd.Rebind, cmd.DefaultInterface, initialInterface, initial, current, err) {
+					// Android's Go network monitor may miss a route change or leave DERP/UDP sockets half-open
+					// after Doze or background network blocking. Restart with the same identity to refresh them.
 					emit(map[string]any{"type": "rebind"})
 					return
 				}
@@ -172,6 +168,19 @@ func runAccountless(scanner *bufio.Scanner, dir, target, port, initialInterface 
 			conn.Close()
 		}
 	}
+}
+
+// shouldRebindAccountless reports whether a "network" command should restart the Tailcat helper.
+// An empty default route during a handoff waits for the next active interface; an explicit rebind
+// (e.g. leaving Doze or background network unblock) refreshes stale DERP/UDP sockets even if the IP stayed the same.
+func shouldRebindAccountless(rebind bool, defaultInterface, initialInterface string, before, after []byte, readErr error) bool {
+	if defaultInterface == "" {
+		return false
+	}
+	if rebind || defaultInterface != initialInterface {
+		return true
+	}
+	return readErr == nil && routeChanged(before, after, initialInterface)
 }
 
 // routeChanged says whether the default interface's own addresses differ between two interfaces.json snapshots.

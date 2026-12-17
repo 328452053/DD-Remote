@@ -83,7 +83,7 @@ sealed class MainForm : Form
         try
         {
             Directory.CreateDirectory(dataDir);
-            var env = await CoreWebView2Environment.CreateAsync(null, webViewDir);
+            var env = await CoreWebView2Environment.CreateAsync(null, dataDir);
             if (quitting) return;
             dataDir = env.UserDataFolder;
             await web.EnsureCoreWebView2Async(env);
@@ -455,6 +455,24 @@ sealed class MainForm : Form
             return;
         }
         base.WndProc(ref m);
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        if (screenAspect is double aspect)
+        {
+            var (min, _) = PictureHeightLimits(aspect);
+            MinimumSize = SizeFromClientSize(FittedClientSize(min, aspect));
+            if (!fullScreen && WindowState == FormWindowState.Normal)
+            {
+                ResizeToScreen(aspect, ClientSize.Height - BarPixels);
+            }
+        }
+        else
+        {
+            MinimumSize = SizeFromClientSize(Scale(PlainMinimum));
+        }
     }
 
     // ---- the phone's shape: the window takes the picture's shape, plus the page's bar under it

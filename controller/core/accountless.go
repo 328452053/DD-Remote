@@ -169,15 +169,29 @@ func (s *accountlessStore) dial(ctx context.Context, id string, port uint16) (ne
 	if err != nil {
 		return nil, err
 	}
-	// Reannounce the peer after an idle period in case the phone restarted with the same identity.
+	// Reannounce the peer after an idle period in case the phone restarted or rebound after sleep.
+	pinged := false
 	if !client.recentlyReceived() && client.DERPRegion() != nil {
+		pinged = true
 		if _, err := client.Ping(ctx); err != nil {
+			if ctx.Err() != context.Canceled {
+				s.notePresence(id, client, false)
+			}
 			return nil, err
 		}
 	}
 	conn, err := client.DialTCPPort(ctx, port)
+	if err != nil && !pinged && ctx.Err() == nil && client.DERPRegion() != nil {
+		// The phone may have locked/rebound within the recent-traffic window; re-handshake once without dropping live streams.
+		if _, pingErr := client.Ping(ctx); pingErr == nil {
+			conn, err = client.DialTCPPort(ctx, port)
+		}
+	}
 	if err != nil {
 		// A cancelled or slow request must leave the phone's other streams running.
+		if ctx.Err() != context.Canceled {
+			s.notePresence(id, client, false)
+		}
 		return nil, err
 	}
 	client.received()

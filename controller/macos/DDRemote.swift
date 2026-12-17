@@ -981,6 +981,30 @@ final class Controller: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             in: .page, completionHandler: nil)
     }
 
+    private func isShellOrTunnelFrame(_ frame: WKFrameInfo) -> Bool {
+        let origin = frame.securityOrigin
+        guard origin.protocol == "http", origin.host == "127.0.0.1" else { return false }
+        if frame.isMainFrame, let port = shellURL?.port, origin.port == port { return true }
+        if !frame.isMainFrame, let port = tunnelPort, origin.port == port { return true }
+        return false
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard isShellOrTunnelFrame(frame), window.attachedSheet == nil else {
+            completionHandler(nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .heic, .heif, .gif]
+        panel.beginSheetModal(for: window) { result in
+            if result == .OK, let url = panel.url { completionHandler([url]) }
+            else { completionHandler(nil) }
+        }
+    }
+
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         nil

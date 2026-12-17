@@ -288,6 +288,7 @@ func readCommands(scanner *bufio.Scanner, s *tsnet.Server, lc *local.Client, shu
 		var cmd struct {
 			Cmd              string `json:"cmd"`
 			DefaultInterface string `json:"defaultInterface"`
+			Rebind           bool   `json:"rebind"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &cmd) != nil {
 			continue
@@ -296,6 +297,12 @@ func readCommands(scanner *bufio.Scanner, s *tsnet.Server, lc *local.Client, shu
 			setDefaultInterface(cmd.DefaultInterface)
 			if mon, ok := s.Sys().NetMon.GetOK(); ok {
 				mon.InjectEvent()
+			}
+			if cmd.Rebind {
+				if ms, ok := s.Sys().MagicSock.GetOK(); ok {
+					ms.Rebind()
+					ms.ReSTUN("network-resume")
+				}
 			}
 			continue
 		}

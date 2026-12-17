@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ybblab
 // SPDX-License-Identifier: Apache-2.0
 
+import AVFoundation
 import Darwin
 import Ddcore
 import LocalAuthentication
@@ -278,6 +279,14 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         extendingRemote = extend
         if !extend { darkStatusIcons = false }
         view.backgroundColor = on ? .black : canvasColor
+        // Set the media category natively so audio plays even when the hardware silent switch is on
+        // (including iOS 16.0-16.3 where navigator.audioSession does not exist).
+        if on {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        } else {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         // Set the media category on the app's page. WebKit blocks this API in the phone frame with no microphone access.
         eval("if (navigator.audioSession) navigator.audioSession.type = '\(on ? "playback" : "auto")'")
         NSLayoutConstraint.deactivate(safeEdges + fullEdges + [keyboardBottom, fullBottom])
@@ -441,7 +450,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-        guard frame.isMainFrame, isShell(frame.request.url) else {
+        guard frame.isMainFrame, isShell(frame.request.url), presentedViewController == nil else {
             completionHandler(false)
             return
         }
@@ -453,7 +462,7 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-        guard frame.isMainFrame, isShell(frame.request.url) else {
+        guard frame.isMainFrame, isShell(frame.request.url), presentedViewController == nil else {
             completionHandler()
             return
         }

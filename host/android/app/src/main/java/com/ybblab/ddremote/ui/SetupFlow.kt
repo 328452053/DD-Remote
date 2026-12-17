@@ -402,7 +402,7 @@ private enum class TailnetLogin(val icon: ImageVector, val title: Int, val descr
 }
 
 @Composable
-internal fun TailnetSignInChoices(manager: TailnetManager, state: TailnetState) {
+internal fun TailnetSignInChoices(manager: TailnetManager, state: TailnetState, onEnabled: () -> Unit = {}) {
     val context = LocalContext.current
     var method by rememberSaveable { mutableStateOf<TailnetLogin?>(null) }
     var openBrowser by rememberSaveable { mutableStateOf(false) }
@@ -432,6 +432,7 @@ internal fun TailnetSignInChoices(manager: TailnetManager, state: TailnetState) 
                 if (loginUrl == null && !waiting) {
                     if (state.status == TailnetState.Status.ERROR) manager.stop()
                     if (manager.enabled) manager.start() else manager.enabled = true
+                    onEnabled()
                 }
             }) else null,
         ) {

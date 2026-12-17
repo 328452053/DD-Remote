@@ -210,7 +210,10 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
             Card {
                 ListRow(stringResource(R.string.lan_title), stringResource(R.string.lan_scope),
                     leading = { IconTile(RemoteIcons.Wifi) }) {
-                    RemoteSwitch(lan.enabled, onCheckedChange = app.lan::setEnabled)
+                    RemoteSwitch(lan.enabled, onCheckedChange = { enabled ->
+                        app.lan.setEnabled(enabled)
+                        if (enabled && app.lan.state.value.enabled) app.sessions.requestBatteryExemption()
+                    })
                 }
             }
             GroupTitle(stringResource(R.string.ui_network_cross_group), Modifier.padding(top = 20.dp))
@@ -253,7 +256,7 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                         }
                         else -> {
                             InsetDivider(14.dp)
-                            TailnetSignInChoices(app.tailnet, tailnet)
+                            TailnetSignInChoices(app.tailnet, tailnet, onEnabled = app.sessions::requestBatteryExemption)
                         }
                     }
                 }
@@ -325,7 +328,10 @@ internal fun TailcatConnectionSetting(app: RemoteApp) {
             RemoteSwitch(enabled, onCheckedChange = { checked ->
                 enabled = checked
                 app.accountless.enabled = checked
-                if (checked && RemoteService.state == RemoteService.State.RUNNING) app.accountless.start()
+                if (checked) {
+                    if (RemoteService.state == RemoteService.State.RUNNING) app.accountless.start()
+                    app.sessions.requestBatteryExemption()
+                }
             })
         }
     }
