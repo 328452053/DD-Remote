@@ -113,7 +113,6 @@ class TailnetManager(
     private val expireInvitation = Runnable { cancelPairingInvitation(expired = true) }
     @Volatile private var process: Process? = null
     @Volatile private var wanted = false
-    @Volatile private var helperStartedAt = 0L
     private var nextStartAt = 0L
 
     /** The owner's choice; the node runs only while this is on. */
@@ -183,16 +182,19 @@ class TailnetManager(
             _state.value = TailnetState(TailnetState.Status.ERROR, message = error.javaClass.simpleName)
             return
         }
-        process = child
-        helperStartedAt = SystemClock.elapsedRealtime()
-        // The first line, over stdin (never argv): the key that seals the helper's Tailscale state, and the
-        // per-process bridge secret so RemoteHttpServer rejects other local apps.
-        tellHelper(
-            JSONObject().put("cmd", "init")
-                .put("stateKey", stateKey.hex())
-                .put("secret", bridgeSecret.hex())
-                .toString(),
-        )
+        // An existing network callback must not send a network command before init.
+        synchronized(publishLock) {
+            process = child
+            rebindRequest.started(SystemClock.elapsedRealtime())
+            // The first line, over stdin (never argv): the key that seals the helper's Tailscale state, and the
+            // per-process bridge secret so RemoteHttpServer rejects other local apps.
+            tellHelper(
+                JSONObject().put("cmd", "init")
+                    .put("stateKey", stateKey.hex())
+                    .put("secret", bridgeSecret.hex())
+                    .toString(),
+            )
+        }
         syncAllowedControllers()
         // Re-read after spawning in case a registered callback ran while there was no helper.
         refreshNetwork(dir, connectivity)
@@ -201,7 +203,12 @@ class TailnetManager(
             while (process === child && child.isAlive) {
                 Thread.sleep(INTERFACE_POLL_MS)
                 if (process !== child || !child.isAlive) break
-                publishInterfaces(dir)
+                if (synchronized(publishLock) { rebindRequest.pending }) {
+                    // A Doze exit may precede the route callback, or the callback may never arrive.
+                    refreshNetwork(dir, connectivity)
+                } else {
+                    publishInterfaces(dir)
+                }
             }
         }
         thread(name = "tailnet-reader", isDaemon = true) {
@@ -348,7 +355,8 @@ class TailnetManager(
      */
     private var lastInterfaces = ""
     private var defaultInterface = ""
-    private var lastForceRebindAt = 0L
+    private val rebindRequest = RebindRequest()
+    @Volatile private var networkBlocked = false
     private val publishLock = Any()
     private fun publishInterfaces(
         dir: File,
@@ -380,14 +388,12 @@ class TailnetManager(
             true
         }.getOrDefault(false)
         val now = SystemClock.elapsedRealtime()
-        val rebind = forceRebind &&
-            now - helperStartedAt >= REBIND_COOLDOWN_MS &&
-            now - lastForceRebindAt >= REBIND_COOLDOWN_MS
-        if (rebind) lastForceRebindAt = now
+        if (forceRebind) rebindRequest.request()
+        val rebind = rebindRequest.ready(now, defaultInterface, networkBlocked)
         if (routeChanged || interfacesChanged || force || rebind) {
             val cmd = JSONObject().put("cmd", "network").put("defaultInterface", defaultInterface)
             if (rebind) cmd.put("rebind", true)
-            tellHelper(cmd.toString())
+            if (tellHelper(cmd.toString()) && rebind) rebindRequest.sent(now)
         }
     }
 
@@ -402,18 +408,19 @@ class TailnetManager(
     }
 
     private fun refreshNetwork(dir: File, connectivity: ConnectivityManager?, forceRebind: Boolean = false) {
-        val network = connectivity?.activeNetwork
-        val route = network?.let { connectivity.getLinkProperties(it)?.interfaceName }.orEmpty()
+        val route = runCatching {
+            connectivity?.activeNetwork?.let { connectivity.getLinkProperties(it)?.interfaceName }
+        }.getOrNull().orEmpty()
         publishInterfaces(dir, route, force = true, forceRebind = forceRebind)
     }
 
-    private fun tellHelper(line: String) {
-        val child = process ?: return
-        synchronized(child) {
+    private fun tellHelper(line: String): Boolean {
+        val child = process ?: return false
+        return synchronized(child) {
             runCatching {
                 child.outputStream.write((line + "\n").toByteArray())
                 child.outputStream.flush()
-            }
+            }.isSuccess
         }
     }
 
@@ -427,10 +434,11 @@ class TailnetManager(
         val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return
         val callback = object : ConnectivityManager.NetworkCallback() {
             private var lastNetwork: Network? = null
-            private var blocked = false
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (networkCallback !== this) return
                 val switched = lastNetwork != network
+                if (switched) networkBlocked = false
                 lastNetwork = network
                 publishInterfaces(dir, linkProperties.interfaceName.orEmpty(), force = switched)
                 if (switched) thread(isDaemon = true) {
@@ -440,27 +448,30 @@ class TailnetManager(
             }
 
             override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
-                val wasBlocked = this.blocked
-                this.blocked = blocked
+                if (networkCallback !== this || lastNetwork != network) return
+                val wasBlocked = networkBlocked
+                networkBlocked = blocked
                 if (wasBlocked && !blocked) {
-                    val route = connectivity.getLinkProperties(network)?.interfaceName.orEmpty()
-                    publishInterfaces(dir, route, force = true, forceRebind = true)
+                    refreshNetwork(dir, connectivity, forceRebind = true)
                 }
             }
 
             override fun onLost(network: Network) {
-                if (lastNetwork != network) return
+                if (networkCallback !== this || lastNetwork != network) return
                 lastNetwork = null
-                blocked = false
-                publishInterfaces(dir, "", force = true)
+                networkBlocked = false
+                // Even a return to the same interface and IP can leave stale sockets.
+                publishInterfaces(dir, "", force = true, forceRebind = true)
             }
         }
-        if (runCatching { connectivity.registerDefaultNetworkCallback(callback) }.isSuccess) networkCallback = callback
+        networkCallback = callback
+        if (runCatching { connectivity.registerDefaultNetworkCallback(callback) }.isFailure) networkCallback = null
     }
 
     private fun unwatchNetwork() {
         val callback = networkCallback ?: return
         networkCallback = null
+        networkBlocked = false
         runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
     }
 
@@ -473,7 +484,6 @@ class TailnetManager(
 
     private companion object {
         private const val NETWORK_SETTLE_MS = 1_500L
-        private const val REBIND_COOLDOWN_MS = 3_000L
         private const val LOGOUT_WAIT_S = 12L
         const val TAG = "RemoteTailnet"
         const val STATE_KEY_NAME = "tailnet-state"

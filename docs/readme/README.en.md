@@ -50,10 +50,25 @@ The Host runs the engine as Android’s shell user. The engine creates a virtual
 
 Report vulnerabilities privately as described in [SECURITY.md](../../SECURITY.md).
 
+## Download and install
+
+| Device | Package | Installation |
+|---|---|---|
+| Host phone · Android 13+ | Host Android APK | Grant access and choose the apps you want to use remotely |
+| Android 8+ controller | Controller Android APK | Install the controller APK |
+| iPhone or iPad · iOS or iPadOS 16+ | Controller iOS IPA | [Sign, install and renew](../en/ios-install.md) |
+| Windows x64 | Controller EXE | Run the per-user installer |
+| Mac | Controller Universal DMG | Drag the app to Applications |
+| Linux | Controller x86_64 or aarch64 archive | Extract and run `./install.sh` |
+
+Self-signed Windows and macOS packages may trigger system warnings. The Mac app is not notarized by Apple. Update both apps using packages signed by the same signer as your previous installation. See the [changelog](../en/CHANGELOG.md).
+
 ## Getting started
 
 1. Download from [Releases](https://github.com/ybblab/DD-Remote/releases). Install `Host` on the phone (Android 13+) and `Controller` on the device you’ll use to control it. New Android APKs require a 64-bit Android system.
 2. Follow the [website guide](https://dd-remote.ybblab.com/download/) to grant permissions and pair your devices. On iOS, [self-signing is required](../en/ios-install.md).
+3. After the first password unlock, enable Device authentication to use Face ID, Touch ID, Windows Hello or Android system authentication automatically. Choose **Use access password** to switch back. Linux uses the access password.
+4. Manage each pairing in **Settings → Device authentication**. Biometric data stays on the controller. Changing the password or revoking the pairing invalidates the authorization.
 
 ## Building from source
 

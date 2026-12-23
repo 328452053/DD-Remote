@@ -490,6 +490,7 @@ final class Controller: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
 
     private var window: NSWindow!
     private var web: WKWebView!
+    private let quickUnlock = QuickUnlock()
     private var pinButton: TitlebarPinButton!
     private var pinMenuItem: NSMenuItem?
     private var strings = Strings.forCode(nil)
@@ -1047,6 +1048,8 @@ final class Controller: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             updateWindowTitle()
         case "phones":
             showShell()
+        case "quick_unlock":
+            quickUnlock.handle(body, web: web, port: shellPort, reason: strings.unlockReason)
         case "unlock_request":
             unlockWithOwner()
         case "language":
@@ -1110,8 +1113,12 @@ final class Controller: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { showShell() }
 }
 
-let application = NSApplication.shared
-let controller = Controller()
-application.delegate = controller
-application.setActivationPolicy(.regular)
-application.run()
+@main enum DDRemoteApplication {
+    @MainActor static func main() {
+        let application = NSApplication.shared
+        let controller = Controller()
+        application.delegate = controller
+        application.setActivationPolicy(.regular)
+        withExtendedLifetime(controller) { application.run() }
+    }
+}

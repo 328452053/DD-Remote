@@ -8,6 +8,15 @@
 All notable changes to DD-Remote are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0]
+
+- Use Face ID, Touch ID, Windows Hello or Android system authentication on supported controllers. Enter your access password once and enable Device authentication. Future connections prompt automatically, with the access password always available as a fallback.
+- Fixed taps and swipes failing on some Android devices with the screen off. Improved reconnection after extended standby.
+- Improved out-of-order video handling and decoder recovery to reduce freezes when the network fluctuates or the window is resized.
+- Preserve the active session when possible during route changes. Removed reordering and frame gap counters from the connection panel.
+
+When upgrading from 0.3.3, update both the host and controller. Linux continues to use the access password. The iPhone and iPad package requires self-signing. Self-signed Windows and macOS packages may trigger system warnings. The macOS package is not notarized by Apple.
+
 ## [0.3.3]
 
 - Fixed cold-start crashes, lost pairings after reboot, access password setup/change failures, and Root/Shizuku engine launch issues on affected devices, with clearer guidance when Wireless debugging is off.

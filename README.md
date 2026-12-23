@@ -51,10 +51,25 @@
 
 漏洞请按 [SECURITY.md](SECURITY.md) 私下报告。
 
+## 下载与安装
+
+| 设备 | 选择安装包 | 安装方式 |
+|---|---|---|
+| 被控手机 · Android 13+ | Host Android APK | 安装后按引导授权，选择允许远程使用的应用 |
+| 控制端 · Android 8+ | Controller Android APK | 安装控制端 APK |
+| iPhone、iPad · iOS / iPadOS 16+ | Controller iOS IPA | [自行签名安装与续签](docs/zh-CN/ios-install.md) |
+| Windows x64 | Controller EXE | 双击安装，默认只安装到当前用户 |
+| Mac | Controller Universal DMG | 打开后将应用拖入「应用程序」 |
+| Linux | Controller x86_64 或 aarch64 压缩包 | 解压后运行 `./install.sh` |
+
+Windows 和 macOS 自签安装包可能触发系统警告，macOS 版本未经 Apple 公证。升级时请同时更新两端，并使用相同签名的安装包覆盖安装。查看[更新日志](docs/zh-CN/CHANGELOG.md)。
+
 ## 开始
 
 1. 从 [Releases](https://github.com/ybblab/DD-Remote/releases) 下载。被控设备装 `Host`（Android 13+），操作设备装 `Controller`。新版 Android APK 需要 64 位 Android 系统。
 2. 按[官网指南](https://dd-remote.ybblab.com/download/)完成授权与配对（iOS 需[自签安装](docs/zh-CN/ios-install.md)）
+3. 首次输入访问密码后，可开启「本机验证」。下次连接优先使用 Face ID、触控 ID、Windows Hello 或 Android 系统验证。取消后可点「使用访问密码解锁」。Linux 使用访问密码。
+4. 在「设置 → 本机验证」中单独管理每次配对。指纹和面容信息留在控制端。修改访问密码或撤销配对会使原授权失效。
 
 ## 构建
 
