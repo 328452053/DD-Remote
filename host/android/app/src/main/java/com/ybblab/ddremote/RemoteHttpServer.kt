@@ -31,6 +31,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.SynchronousQueue
@@ -329,6 +330,7 @@ class RemoteHttpServer(
                 }
                 activeDisplayId = existingId
                 displayActive = true
+                if (!wasActive) selectSessionKeyboard()
                 readDisplaySize()
                 return true
             }
@@ -343,6 +345,7 @@ class RemoteHttpServer(
             if (launchHome && !launchDisplayHome()) return false
             activeDisplayId = started.getInt("display")
             displayActive = true
+            selectSessionKeyboard()
             readDisplaySize()
             true
         }
@@ -1603,8 +1606,20 @@ class RemoteHttpServer(
         }
         wsSessions.add(session)
         foreground = null
-        // A controller is here: its text reaches the phone through the DD-Remote keyboard.
-        runCatching { workers.execute { runCatching { bridge.call("select_keyboard") } } }
+        if (displayActive) selectSessionKeyboard()
+    }
+
+    // Selection and release share a queue. A disconnect must not be overtaken by a late selection
+    // from a previous session, and a cold connection has to wait until the display exists.
+    private fun selectSessionKeyboard() {
+        if (wsSessions.isEmpty() || !running) return
+        try {
+            sessionEvents.execute {
+                if (running && displayActive && wsSessions.isNotEmpty()) runCatching { bridge.call("select_keyboard") }
+            }
+        } catch (_: RejectedExecutionException) {
+            // Server shutdown already detached the sessions.
+        }
     }
 
     private fun readRequest(input: BufferedInputStream): Request {

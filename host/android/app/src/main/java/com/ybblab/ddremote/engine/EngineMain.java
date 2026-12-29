@@ -352,6 +352,7 @@ public final class EngineMain {
                 this.textInput = null;
                 fastOfferUntilMs = android.os.SystemClock.elapsedRealtime() + 15_000L;
                 controller.setStreamEnabled(false);
+                controller.releaseKeyboardLater();
                 audio.close(); // the owning app is gone: the sound goes back to the speaker
                 handler.post(offer);
             };

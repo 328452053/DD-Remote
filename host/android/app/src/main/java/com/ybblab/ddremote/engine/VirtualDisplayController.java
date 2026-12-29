@@ -66,7 +66,6 @@ final class VirtualDisplayController {
     private static final long KEYBOARD_CONNECT_MS = 900;
     /** How long an editor that just took focus may take to reach the selected keyboard. */
     private static final long KEYBOARD_SETTLE_MS = 250;
-    private static final long KEYBOARD_CHECK_INTERVAL_MS = 3_000;
     private static final String WAKE_LOCK_TAG = "DDRemote:Display";
     private static final int SCREEN_BRIGHT_WAKE_LOCK = 0x0000000a;
     private static final int ACQUIRE_CAUSES_WAKEUP = 0x10000000;
@@ -158,7 +157,10 @@ final class VirtualDisplayController {
         boolean removed = !packages.containsAll(allowedPackages);
         allowedPackages = Set.copyOf(packages);
         invalidateAllowedContentCache();
-        if (removed) releaseDisplay();
+        if (removed) {
+            releaseKeyboard();
+            releaseDisplay();
+        }
         return removed;
     }
 
@@ -204,7 +206,7 @@ final class VirtualDisplayController {
     private DisplayImePolicy imePolicy;
     private final RemoteKeyboard keyboard = new RemoteKeyboard(HOME.getPackageName(),
             new java.io.File(EngineMain.DIRECTORY, "owner-keyboard"));
-    private volatile long lastKeyboardCheckAtMs;
+    private volatile Object keyboardSession;
     private boolean pointerDown;
     private final VirtualTouchGesture virtualGesture = new VirtualTouchGesture(this::sendVirtualTouch);
     private int lastPointerX;
@@ -693,25 +695,24 @@ final class VirtualDisplayController {
     void selectKeyboardLater() {
         int id = getDisplayId();
         if (deviceKeyboard || id <= Display.DEFAULT_DISPLAY) return;
+        Object session = new Object();
+        keyboardSession = session;
         backWatch.execute(() -> {
-            if (!deviceKeyboard && id == getDisplayId()) keyboard.select();
+            synchronized (keyboard) {
+                if (session == keyboardSession && !deviceKeyboard && id == getDisplayId()) keyboard.select();
+            }
         });
     }
 
-    /** Checks now and then, off the input thread, that the owner has not switched the keyboard back meanwhile. */
-    private void ensureKeyboardLater() {
-        long now = SystemClock.uptimeMillis();
-        if (now - lastKeyboardCheckAtMs < KEYBOARD_CHECK_INTERVAL_MS) return;
-        lastKeyboardCheckAtMs = now;
-        selectKeyboardLater();
-    }
-
-    /** Gives the owner's keyboard back. Called when no controller uses the display any more. */
+    // After a manual keyboard change, only explicit text input may select us again. Ordinary
+    // touches must not change the phone's keyboard. Invalidate queued work before teardown.
     void releaseKeyboardLater() {
+        keyboardSession = null;
         if (!deviceKeyboard) backWatch.execute(keyboard::restore);
     }
 
     void releaseKeyboard() {
+        keyboardSession = null;
         if (!deviceKeyboard) keyboard.restore();
     }
 
@@ -1249,7 +1250,6 @@ final class VirtualDisplayController {
     boolean tap(int x, int y) {
         int id = getDisplayId();
         if (!acceptsInteractive(id, true)) return false;
-        ensureKeyboardLater();
         synchronized (inputLock) {
             try {
                 resetStuckPointerLocked(id);
@@ -1286,8 +1286,6 @@ final class VirtualDisplayController {
                 && (actionIndex < 0 || actionIndex >= count)) {
             return false;
         }
-        // A tap may focus an editor: have the DD-Remote keyboard ready for it, as the owner may have switched back.
-        if (action == MotionEvent.ACTION_DOWN) ensureKeyboardLater();
         synchronized (inputLock) {
             long now = SystemClock.uptimeMillis();
             if (action == MotionEvent.ACTION_DOWN) {
@@ -1502,11 +1500,12 @@ final class VirtualDisplayController {
      * only when Android gives the keyboard no editor connection.
      */
     boolean text(String text, IRemoteTextInput ime) throws android.os.RemoteException {
+        Object session = keyboardSession;
         int id = getDisplayId();
         if (!acceptsInteractive(id)) return false;
         if (text == null || text.isEmpty()) return true;
 
-        int result = typeThroughKeyboard(ime, id, text, false);
+        int result = typeThroughKeyboard(ime, id, text, false, session);
         if (result == RemoteInputMethod.COMMITTED) return true;
         if (result == RemoteInputMethod.REJECTED) {
             Log.w(TAG, "The focused editor refused the text");
@@ -1529,6 +1528,7 @@ final class VirtualDisplayController {
      * it appears there while the user types. Empty text removes it. Finished text then arrives through [text].
      */
     boolean compose(String text, IRemoteTextInput ime) throws android.os.RemoteException {
+        Object session = keyboardSession;
         int id = getDisplayId();
         if (!acceptsInteractive(id)) return false;
         boolean clearing = text == null || text.isEmpty();
@@ -1537,20 +1537,27 @@ final class VirtualDisplayController {
             return ime == null || sendToKeyboard(ime, id, "", true) != RemoteInputMethod.REJECTED
                     || fail("text_commit_failed");
         }
-        return typeThroughKeyboard(ime, id, text, true) == RemoteInputMethod.COMMITTED || fail("text_commit_failed");
+        return typeThroughKeyboard(ime, id, text, true, session) == RemoteInputMethod.COMMITTED || fail("text_commit_failed");
     }
 
     /**
      * Hands text to the DD-Remote keyboard. When the editor has no connection to it yet, for example because the
      * owner switched keyboards on the phone, it is selected again and given a moment to connect.
      */
-    private int typeThroughKeyboard(IRemoteTextInput ime, int id, String text, boolean composing)
+    private int typeThroughKeyboard(IRemoteTextInput ime, int id, String text, boolean composing, Object session)
             throws android.os.RemoteException {
         if (ime == null) return RemoteInputMethod.NO_TARGET;
         int result = sendToKeyboard(ime, id, text, composing);
         if (result != RemoteInputMethod.NO_TARGET) return result;
-        boolean wasSelected = deviceKeyboard || keyboard.selected();
-        if (!wasSelected && !keyboard.select()) return RemoteInputMethod.NO_TARGET;
+        boolean wasSelected = deviceKeyboard;
+        if (!wasSelected) {
+            synchronized (keyboard) {
+                // The editor callback can return after disconnection or a display replacement.
+                if (session == null || session != keyboardSession || id != getDisplayId()) return RemoteInputMethod.NO_TARGET;
+                wasSelected = keyboard.selected();
+                if (!wasSelected && !keyboard.select()) return RemoteInputMethod.NO_TARGET;
+            }
+        }
         long deadline = SystemClock.uptimeMillis() + (wasSelected ? KEYBOARD_SETTLE_MS : KEYBOARD_CONNECT_MS);
         while (SystemClock.uptimeMillis() < deadline) {
             SystemClock.sleep(40);
