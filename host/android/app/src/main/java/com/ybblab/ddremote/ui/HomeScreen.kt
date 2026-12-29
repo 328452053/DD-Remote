@@ -67,6 +67,7 @@ import com.ybblab.ddremote.ui.theme.LiveGlow
 import com.ybblab.ddremote.ui.theme.LiveGlowBlue
 import com.ybblab.ddremote.ui.theme.LiveStart
 import com.ybblab.ddremote.ui.theme.StatusWarning
+import com.ybblab.ddremote.wirelessProblem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -88,7 +89,9 @@ fun HomeScreen(app: RemoteApp, onOpenSettings: () -> Unit, onAddDevice: () -> Un
     val access by app.accessController.state.collectAsStateWithLifecycle()
     val trustVersion by app.trust.version.collectAsStateWithLifecycle()
     val logVersion by app.connectionLog.version.collectAsStateWithLifecycle()
-    val problem by app.sessions.problem.collectAsStateWithLifecycle()
+    val lastProblem by app.sessions.problem.collectAsStateWithLifecycle()
+    val problem = if (access.method == AccessMethod.WIRELESS && !access.ready && !snapshot.engineReady &&
+        !starting && lastProblem != Sessions.StartProblem.NOTIFICATIONS) access.wirelessProblem(lastProblem) else lastProblem
     val running = remoteEnabled && snapshot.state == RemoteService.State.RUNNING && snapshot.engineReady
     val online = rememberOnline()
     val devices = remember(trustVersion, snapshot.viewers.size) { app.trust.listDevices() }
@@ -172,6 +175,7 @@ fun HomeScreen(app: RemoteApp, onOpenSettings: () -> Unit, onAddDevice: () -> Un
                         problem == Sessions.StartProblem.NOTIFICATIONS -> Pending.NOTIFICATIONS
                         problem == Sessions.StartProblem.WIRELESS_OFF -> Pending.WIRELESS_OFF
                         problem == Sessions.StartProblem.WIFI_REQUIRED -> Pending.WIFI_REQUIRED
+                        problem == Sessions.StartProblem.WIRELESS_RETRY -> Pending.WIRELESS_RETRY
                         problem == Sessions.StartProblem.NEEDS_ACCESS -> Pending.NEEDS_ACCESS
                         problem == null && !starting && !access.ready && !snapshot.engineReady -> Pending.NEEDS_ACCESS
                         problem != null -> Pending.FAILED
@@ -438,7 +442,7 @@ private fun DisconnectPill(fill: Color, fg: Color, onClick: () -> Unit) {
     }
 }
 
-private enum class Pending { STARTING, WIRELESS_OFF, WIFI_REQUIRED, NEEDS_ACCESS, FAILED, NOTIFICATIONS }
+private enum class Pending { STARTING, WIRELESS_OFF, WIFI_REQUIRED, WIRELESS_RETRY, NEEDS_ACCESS, FAILED, NOTIFICATIONS }
 
 /**
  * Remote is enabled but not live yet: starting up, waiting for runtime access, or needs retry.
@@ -478,6 +482,7 @@ private fun StatusCard(
                 Pending.STARTING -> R.string.ui_state_starting to null
                 Pending.WIRELESS_OFF -> R.string.ui_state_wireless_off to R.string.ui_state_wireless_off_desc
                 Pending.WIFI_REQUIRED -> R.string.wifi_required_title to R.string.wifi_required_desc
+                Pending.WIRELESS_RETRY -> R.string.ui_wireless_reconnecting to R.string.ui_state_failed_desc
                 Pending.NEEDS_ACCESS -> R.string.ui_state_needs_access to (detail ?: R.string.ui_state_needs_access_desc)
                 Pending.FAILED -> R.string.ui_state_failed to (detail ?: R.string.ui_state_failed_desc)
                 Pending.NOTIFICATIONS -> R.string.ui_state_notifications to R.string.ui_state_notifications_desc
@@ -490,7 +495,7 @@ private fun StatusCard(
                 Pending.WIRELESS_OFF -> R.string.action_open_wireless_debugging to { openDeveloperOptions(context) }
                 Pending.WIFI_REQUIRED -> R.string.ui_group_access to onOpenAccess
                 Pending.NEEDS_ACCESS -> R.string.ui_fix to onOpenAccess
-                Pending.FAILED -> R.string.ui_retry to onRetry
+                Pending.WIRELESS_RETRY, Pending.FAILED -> R.string.ui_retry to onRetry
                 Pending.NOTIFICATIONS -> R.string.ui_state_notifications_fix to onFixNotifications
             }
             if (action != null) PrimaryActionButton(

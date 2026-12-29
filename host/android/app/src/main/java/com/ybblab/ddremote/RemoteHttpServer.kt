@@ -62,8 +62,7 @@ class RemoteHttpServer(
     private val port: Int = PORT,
     private val bridgeSecret: ByteArray? = null,
     private val accountless: com.ybblab.ddremote.tailnet.TailnetManager? = null,
-    /** True while the phone has no way to start its engine (wireless debugging off, Shizuku stopped...). */
-    private val engineNeedsAccess: () -> Boolean = { false },
+    /** The current recovery reason shown to authenticated controllers. */
     private val engineFailure: () -> String? = { null },
     private val onActiveControllersChanged: (List<String>) -> Unit = {},
     private val onInputDenied: (operation: String, screenInteractive: Boolean) -> Unit = { _, _ -> },
@@ -1262,11 +1261,8 @@ class RemoteHttpServer(
         }
     }
 
-    private fun engineRecoveryReason(): String? =
-        if (runCatching(engineNeedsAccess).getOrDefault(false)) "access" else engineFailure()
-
     private fun engineStatus(): JSONObject = JSONObject().put("type", "engine_recovering")
-        .apply { engineRecoveryReason()?.let { put("reason", it) } }
+        .apply { engineFailure()?.let { put("reason", it) } }
 
     @Volatile private var lastEngineStatus = ""
 
@@ -2397,7 +2393,7 @@ class RemoteHttpServer(
             .apply { if (migrated) put("mediaRebind", true) }
             .put("session", id)
             .put("engineRecovering", engineRecovering.get())
-            .apply { if (engineRecovering.get()) engineRecoveryReason()?.let { put("engineReason", it) } }
+            .apply { if (engineRecovering.get()) engineFailure()?.let { put("engineReason", it) } }
             .put("iceServers", JSONArray(iceServers)).toString()
 
         fun detachControl(connection: WsConnection, reconnecting: Boolean): Boolean {

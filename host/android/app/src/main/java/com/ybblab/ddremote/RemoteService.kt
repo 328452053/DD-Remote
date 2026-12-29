@@ -21,6 +21,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import com.ybblab.ddremote.access.AccessMethod
 import com.ybblab.ddremote.engine.IRemoteEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -264,8 +265,16 @@ class RemoteService : Service() {
             rtcTransport = app.rtc,
             bridgeSecret = app.bridgeSecret,
             accountless = app.accountless,
-            engineNeedsAccess = { !app.bridge.ready() && !app.accessController.state.value.ready },
-            engineFailure = { engineRecoveryFailure },
+            engineFailure = {
+                val access = app.accessController.state.value
+                when {
+                    app.bridge.ready() -> engineRecoveryFailure
+                    access.method == AccessMethod.WIRELESS && !access.ready ->
+                        wirelessRecoveryReason(access.wirelessProblem(app.sessions.problem.value))
+                    !access.ready -> "access"
+                    else -> engineRecoveryFailure
+                }
+            },
             onActiveControllersChanged = { names -> mainHandler.post { controllersChanged(names) } },
             onInputDenied = { operation, interactive -> app.inputDiagnostics.recordDenial(operation, interactive) },
             onInputAccepted = { app.inputDiagnostics.clear() },

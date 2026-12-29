@@ -55,6 +55,10 @@
       linkConnecting: n => n ? `正在连接 ${n}` : '正在连接 Android 设备', linkOpening: '正在打开虚拟屏幕', linkLost: '连接中断，正在重连',
       linkEngineAccess: 'Android 设备需要重新授权', linkEngineAccessHelp: 'Android 设备已在线，但 DD远程 还拿不到系统权限（无线调试、Shizuku 或 Root），所以暂时没有画面。请在该设备上打开 DD远程 完成授权，授权后画面会自动出现。',
       linkEngineFailed: 'Android 远程服务暂未恢复',
+      engineWifi: '请让被控设备重新连接 Wi-Fi，DD远程会自动重试无线调试。',
+      engineWirelessOff: '请在被控设备的开发者选项中打开无线调试。开启后会自动重连。',
+      engineWirelessPair: '请在被控设备上打开 DD远程，重新配对无线调试。',
+      engineWirelessRetry: '正在重新连接被控设备的无线调试，暂时无需重新配对。',
       linkEngineStartFailed: '启动远程引擎失败。请在被控端打开 DD远程检查授权，或重启远程服务。后台还会继续尝试。',
       linkEngineDisplayFailed: '远程引擎在线，但虚拟屏幕还没能恢复。请在被控端检查服务状态。',
       launchDisplayUnavailable: '虚拟屏幕还没准备好，暂时无法打开应用。',
@@ -163,6 +167,10 @@
       linkConnecting: n => n ? `Connecting to ${n}` : 'Connecting to Android device', linkOpening: 'Opening the virtual screen', linkLost: 'Connection lost, reconnecting',
       linkEngineAccess: 'The Android device needs permission again', linkEngineAccessHelp: 'The device is online, but DD-Remote cannot get its system permission yet (wireless debugging, Shizuku or root), so there is no picture. Open DD-Remote on the device to grant it; the picture appears by itself afterwards.',
       linkEngineFailed: 'Android remote service has not recovered',
+      engineWifi: 'Connect the Android device to Wi-Fi. DD-Remote will retry wireless debugging automatically.',
+      engineWirelessOff: 'Turn on wireless debugging in Developer options on the Android device. DD-Remote will reconnect automatically.',
+      engineWirelessPair: 'Open DD-Remote on the Android device and pair wireless debugging again.',
+      engineWirelessRetry: 'Reconnecting to wireless debugging. No need to pair again right now.',
       linkEngineStartFailed: 'The remote engine could not start. Check access in DD-Remote on the Android device or restart the remote service. Background retries will continue.',
       linkEngineDisplayFailed: 'The remote engine is online, but the virtual screen has not recovered. Check the service on the Android device.',
       launchDisplayUnavailable: 'The virtual screen is not ready. Try opening the app again shortly.',
@@ -500,10 +508,15 @@
   let pendingJpeg = null, decodingJpeg = false, homeVideoGeneration = 0;
   let engineRecovering = false;
   let engineReason = '';
-  const engineNeedsAction = () => ['access', 'startup_failed', 'engine_timeout', 'display_unavailable'].includes(engineReason);
+  const engineNeedsAction = () => ['access', 'startup_failed', 'engine_timeout', 'display_unavailable',
+    'wifi_required', 'wireless_off', 'wireless_pairing'].includes(engineReason);
   const engineTitle = () => engineReason === 'access' ? words.linkEngineAccess
     : engineNeedsAction() ? words.linkEngineFailed : words.linkEngine;
   const engineHelp = () => engineReason === 'access' ? words.linkEngineAccessHelp
+    : engineReason === 'wifi_required' ? words.engineWifi
+    : engineReason === 'wireless_off' ? words.engineWirelessOff
+    : engineReason === 'wireless_pairing' ? words.engineWirelessPair
+    : engineReason === 'wireless_retry' ? words.engineWirelessRetry
     : engineReason === 'display_unavailable' ? words.linkEngineDisplayFailed
     : engineNeedsAction() ? words.linkEngineStartFailed
     : [words.linkEngineHelp, words.linkAttempt(linkAttempts)].filter(Boolean).join(' ');

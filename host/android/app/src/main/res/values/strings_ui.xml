@@ -319,6 +319,7 @@
     <string name="ui_live_one">%1$s is using it</string>
     <string name="ui_live_many">%1$d devices are using it</string>
     <string name="ui_devices_all">All %1$d</string>
+    <string name="ui_wireless_reconnecting">Reconnecting to wireless debugging</string>
     <string name="ui_state_wireless_off">Wireless debugging is off</string>
     <string name="ui_state_wireless_off_desc">Android turned off Wireless debugging in the background. Turn it back on in Developer options and remote will resume automatically.</string>
     <string name="ui_state_needs_access">Authorization needs attention</string>
