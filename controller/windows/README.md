@@ -16,6 +16,8 @@ The installer stages the new files, then replaces the app directory together. Un
   local folder before launching it. An empty folder starts with fresh settings and pairings.
 - If the app exits during startup, check `startup.log` in that folder before launching it again. It contains
   only the last startup stage and, for handled failures, an HRESULT. `ready` means the local page sent its
-  first window message. An exit before the data folder is opened can leave the file missing or unchanged.
+  first window message. The `winforms` marker precedes window class loading. Check the file's modification time,
+  since an exit before the data folder is opened can leave the file missing or unchanged. In that case,
+  include the application version, runtime version and exception code from the Windows Application event log.
 - Owner check for the page's lock: Windows Hello.
 - Keep on top: Ctrl+Shift+P or the window menu (Alt+Space). F11 toggles full screen.

@@ -25,7 +25,6 @@ namespace DDRemote;
 /// </summary>
 sealed class MainForm : Form
 {
-    public static readonly int ShowMessage = Native.RegisterWindowMessage("DDRemote.Controller.Show");
     const int PinCommand = 0x1000;
     static readonly Size PlainSize = new(460, 660);
     static readonly Size PlainMinimum = new(300, 380);
@@ -455,7 +454,7 @@ sealed class MainForm : Form
             TogglePinned();
             return;
         }
-        if (m.Msg == ShowMessage)
+        if (m.Msg == Native.ShowMessage)
         {
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Show();

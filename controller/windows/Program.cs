@@ -3,6 +3,7 @@
 
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -16,6 +17,7 @@ static class Program
     static string startupStep = "data";
     internal static void StartupStage(string stage)
     {
+        if (startupStep == "ready") return;
         startupStep = stage;
         if (startupFile == null) return;
         try
@@ -28,6 +30,13 @@ static class Program
 
     internal static void StartupFailure(Exception error) => StartupStage($"{startupStep}_failed 0x{error.HResult:X8}");
 
+    static void ShowError(string message, string detail, string caption)
+    {
+        const uint MB_ICONERROR = 0x10;
+        Native.MessageBox(IntPtr.Zero, $"{message}\n\n{detail}", caption, MB_ICONERROR);
+        Environment.ExitCode = 1;
+    }
+
     [STAThread]
     static void Main()
     {
@@ -35,7 +44,7 @@ static class Program
         using var single = new Mutex(true, @"Local\DDRemote.Controller", out var first);
         if (!first)
         {
-            Native.PostMessage(Native.HWND_BROADCAST, MainForm.ShowMessage, IntPtr.Zero, IntPtr.Zero);
+            Native.PostMessage(Native.HWND_BROADCAST, Native.ShowMessage, IntPtr.Zero, IntPtr.Zero);
             return;
         }
         var rawEnvDir = Environment.GetEnvironmentVariable("DDREMOTE_DATA_DIR");
@@ -46,7 +55,7 @@ static class Program
             if (string.IsNullOrWhiteSpace(localAppData))
             {
                 var strings = Strings.For(null);
-                MessageBox.Show($"{strings.InvalidDataDirectory}\n\n%LOCALAPPDATA%", strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ShowError(strings.InvalidDataDirectory, "%LOCALAPPDATA%", strings.AppName);
                 return;
             }
             dataDir = Path.Combine(localAppData, "DDRemote");
@@ -54,28 +63,32 @@ static class Program
         if (!Path.IsPathFullyQualified(dataDir) || dataDir.StartsWith(@"\\", StringComparison.Ordinal))
         {
             var strings = Strings.For(null);
-            MessageBox.Show($"{strings.InvalidDataDirectory}\n\n{dataDir}", strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            ShowError(strings.InvalidDataDirectory, dataDir, strings.AppName);
             return;
         }
-        MainForm window;
         try
         {
             Directory.CreateDirectory(dataDir);
             startupFile = Path.Combine(dataDir, "startup.log");
             StartupStage("winforms");
-            ApplicationConfiguration.Initialize();
-            StartupStage("window");
-            window = new MainForm(dataDir);
+            RunWindow(dataDir);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (startupStep != "ready")
         {
             StartupFailure(ex);
             var strings = Strings.For(null);
-            MessageBox.Show($"{strings.StartupFailed}\n\n{startupStep}",
-                strings.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            Environment.ExitCode = 1;
-            return;
+            ShowError(strings.StartupFailed, startupStep, strings.AppName);
         }
+    }
+
+    // Resolving MainForm can load WinForms and WebView2 while JIT-compiling
+    // this method. Keep that work after the first startup marker.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void RunWindow(string dataDir)
+    {
+        ApplicationConfiguration.Initialize();
+        StartupStage("window");
+        using var window = new MainForm(dataDir);
         StartupStage("show");
         Application.Run(window);
     }
