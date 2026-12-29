@@ -96,8 +96,7 @@ class RemoteHttpServer(
     @Volatile private var displayActive = false
     @Volatile private var activeDisplayId = android.view.Display.INVALID_DISPLAY
     @Volatile private var displayDensity = 320
-    private var displayStartFailure: DisplayStartFailure? = null
-    private var permanentFailureEngine: Any? = null
+    @Volatile private var displayFailure: DisplayFailureRecord? = null
     private val uiPrefs by lazy { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
     private val customWallpapers: CustomWallpapers by lazy {
         (context.applicationContext as? RemoteApp)?.customWallpapers ?: CustomWallpapers(context)
@@ -312,16 +311,9 @@ class RemoteHttpServer(
 
     internal fun isDisplayActive(): Boolean = synchronized(displayLock) { displayActive }
 
-    internal fun displayStartFailure(): DisplayStartFailure? {
-        val current = bridge.connectedEngine()
-        return synchronized(displayLock) {
-            if (current == null || (permanentFailureEngine != null && permanentFailureEngine !== current)) {
-                permanentFailureEngine = null
-                displayStartFailure = null
-            }
-            displayStartFailure
-        }
-    }
+    internal fun displayStartFailure(): DisplayStartFailure? = displayFailure?.forEngine(bridge.connectedEngine())
+
+    private fun recoveryReason() = displayStartFailure()?.reason ?: engineFailure()
 
     private fun ensureDisplayOrUnavailable(launchHome: Boolean = true): Response? {
         if (ensureDisplayReady(launchHome)) return null
@@ -338,22 +330,18 @@ class RemoteHttpServer(
      * or runs a display action. Keeps standby free of any active VirtualDisplay while idle.
      */
     internal fun ensureDisplayReady(launchHome: Boolean = true, allowDuringRecovery: Boolean = false): Boolean {
-        val engine = bridge.connectedEngine() ?: return false
         return synchronized(displayLock) {
-            if (permanentFailureEngine != null) {
-                if (permanentFailureEngine === engine) return@synchronized false
-                permanentFailureEngine = null
-                displayStartFailure = null
-            }
             if (!running || (!allowDuringRecovery && engineRecovering.get())) return@synchronized false
+            val engine = bridge.connectedEngine() ?: return@synchronized false
+            if (displayFailure?.forEngine(engine)?.permanent == true) return@synchronized false
             if (!syncAppPolicy()) return@synchronized false
             val wasActive = displayActive
             idleTracker.markActive()
             val health = runCatching { bridge.call("display_health").json }.getOrNull() ?: return@synchronized false
+            if (bridge.connectedEngine() !== engine) return@synchronized false
             val existingId = health.optInt("display", -1)
             if (existingId > 0 && health.optBoolean("ok")) {
-                displayStartFailure = null
-                permanentFailureEngine = null
+                displayFailure = null
                 if (launchHome && !wasActive) {
                     val status = runCatching { bridge.call("status").json }.getOrNull()
                     if (status?.optString("topComponent").isNullOrEmpty() && !launchDisplayHome()) return@synchronized false
@@ -367,23 +355,23 @@ class RemoteHttpServer(
             if (existingId > 0) {
                 runCatching { bridge.call("release_display") }
             }
+            if (bridge.connectedEngine() !== engine) return@synchronized false
             val started = runCatching { bridge.call(startDisplayCommand()).json }.getOrNull()
+            if (bridge.connectedEngine() !== engine) return@synchronized false
             if (started?.optBoolean("ok") != true || started.optInt("display", -1) <= 0) {
                 val failure = if (started?.optBoolean("ok") != true) {
                     DisplayFailure.classifyStartError(started?.optString("error"))
                 } else {
                     DisplayStartFailure.UNAVAILABLE
                 }
-                displayStartFailure = failure
+                displayFailure = DisplayFailureRecord(engine, failure)
                 if (failure.permanent) {
-                    permanentFailureEngine = engine
                     Log.w("DDRemote", "Virtual display denied by system: ${failure.reason}")
                 }
                 displayActive = false
                 return@synchronized false
             }
-            displayStartFailure = null
-            permanentFailureEngine = null
+            displayFailure = null
             if (launchHome && !launchDisplayHome()) return@synchronized false
             activeDisplayId = started.getInt("display")
             displayActive = true
@@ -1314,7 +1302,7 @@ class RemoteHttpServer(
     }
 
     private fun engineStatus(): JSONObject = JSONObject().put("type", "engine_recovering")
-        .apply { engineFailure()?.let { put("reason", it) } }
+        .apply { recoveryReason()?.let { put("reason", it) } }
 
     @Volatile private var lastEngineStatus = ""
 
@@ -2450,7 +2438,7 @@ class RemoteHttpServer(
             .apply { if (migrated) put("mediaRebind", true) }
             .put("session", id)
             .put("engineRecovering", engineRecovering.get())
-            .apply { if (engineRecovering.get()) engineFailure()?.let { put("engineReason", it) } }
+            .apply { if (engineRecovering.get()) recoveryReason()?.let { put("engineReason", it) } }
             .put("iceServers", JSONArray(iceServers)).toString()
 
         fun detachControl(connection: WsConnection, reconnecting: Boolean): Boolean {

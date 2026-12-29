@@ -9,6 +9,11 @@ internal enum class DisplayStartFailure(val reason: String, val permanent: Boole
     UNAVAILABLE("display_unavailable", permanent = false),
 }
 
+/** Published under the display lock. Auth replies can read it without taking that lock. */
+internal class DisplayFailureRecord(private val engine: Any, private val failure: DisplayStartFailure) {
+    fun forEngine(current: Any?): DisplayStartFailure? = failure.takeIf { current === engine }
+}
+
 internal object DisplayFailure {
     private val permissionMarkers = listOf(
         "ADD_TRUSTED_DISPLAY",

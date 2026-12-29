@@ -174,9 +174,6 @@ class RemoteService : Service() {
         if (engine == null) {
             state = State.STARTING
             sessionEngine = null
-            if (engineRecoveryFailure == DisplayStartFailure.PERMISSION_DENIED.reason) {
-                engineRecoveryFailure = null
-            }
             // Without the engine there is no picture, but the server and the tunnels still come up, so a paired
             // controller finds this phone and says why there is no picture instead of showing it offline.
             val now = SystemClock.elapsedRealtime()
@@ -195,15 +192,12 @@ class RemoteService : Service() {
         showWaitingForEngine(false)
         nextEngineLaunchAt = 0L
         try {
-            if (currentServer != null) {
-                val permanent = currentServer.displayStartFailure()?.takeIf { it.permanent }
-                if (permanent != null) {
-                    // System permission denials cannot recover by polling start every 2 seconds.
-                    engineRecoveryFailure = permanent.reason
-                    currentServer.reportEngineRecovery()
-                    sessionEngine = null
-                    return
-                }
+            if (currentServer?.displayStartFailure()?.permanent == true) {
+                // Only the server's engine-scoped record may report a permanent denial.
+                engineRecoveryFailure = null
+                sessionEngine = null
+                currentServer.reportEngineRecovery()
+                return
             }
             if (currentServer != null && sessionEngine === engine) {
                 val active = currentServer.hasActiveControllers()
@@ -215,13 +209,9 @@ class RemoteService : Service() {
                     currentServer.releaseDisplayIfIdle(force = true)
                     return
                 }
-                currentServer.reportEngineRecovery()
-                sessionEngine = null
             }
-            if (currentServer != null && sessionEngine !== engine) {
-                currentServer.reportEngineRecovery()
-                sessionEngine = null
-            }
+            sessionEngine = null
+            currentServer?.reportEngineRecovery()
             if (app.bridge.connectedEngine() !== engine) return
             synchronized(serverLock) {
                 if (destroyed || intentionalStop) return
@@ -242,7 +232,11 @@ class RemoteService : Service() {
             if (destroyed || intentionalStop) return
             android.util.Log.w("DDRemote", "Remote session engine recovery failed", error)
             if (currentServer != null) {
-                engineRecoveryFailure = currentServer.displayStartFailure()?.reason ?: "display_unavailable"
+                // A single failed health call can leave the same engine alive. Its next
+                // successful check must resume the sessions before taking the healthy fast path.
+                sessionEngine = null
+                engineRecoveryFailure = if (currentServer.displayStartFailure()?.permanent == true) null
+                    else DisplayStartFailure.UNAVAILABLE.reason
                 currentServer.reportEngineRecovery()
             }
             if (currentServer == null && app.bridge.connectedEngine() === engine) {
@@ -281,7 +275,7 @@ class RemoteService : Service() {
             engineFailure = {
                 val access = app.accessController.state.value
                 when {
-                    app.bridge.ready() -> engineRecoveryFailure ?: server?.displayStartFailure()?.reason
+                    app.bridge.ready() -> engineRecoveryFailure
                     access.method == AccessMethod.WIRELESS && !access.ready ->
                         wirelessRecoveryReason(access.wirelessProblem(app.sessions.problem.value))
                     !access.ready -> "access"
