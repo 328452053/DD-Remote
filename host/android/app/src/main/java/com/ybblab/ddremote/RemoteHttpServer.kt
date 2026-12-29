@@ -1458,7 +1458,8 @@ class RemoteHttpServer(
         if (now - last < 1_000 || !lastInputFailureLog.compareAndSet(last, now)) return
         val reason = when (error) {
             "app_not_allowed", "engine_unavailable", "text_commit_failed" -> error
-            "virtual display is not interactive", "virtual display unavailable" -> "display_unavailable"
+            "virtual display is not interactive" -> "display_not_interactive"
+            "virtual display unavailable" -> "display_unavailable"
             "touch injection refused", "key injection refused", "scroll injection refused",
             "injectInputEvent returned false" -> "injection_refused"
             else -> "engine_rejected"

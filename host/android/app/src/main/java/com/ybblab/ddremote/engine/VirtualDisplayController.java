@@ -1681,7 +1681,11 @@ final class VirtualDisplayController {
         inputUid = -1;
         // Policy-consumed DOWN can return success. Check before injection, without replaying taps.
         boolean wake = gestureStart && !isInteractiveFast();
-        if (!keepAwake("input", wake, DisplayUse.INPUT)) return fail("virtual display is not interactive");
+        if (!keepAwake("input", wake, DisplayUse.INPUT)) {
+            return fail(targetDisplayId == getDisplayId()
+                    ? "virtual display is not interactive" : "virtual display unavailable");
+        }
+        if (targetDisplayId != getDisplayId()) return fail("virtual display unavailable");
         ComponentName foreground = DisplayContentInspector.allowedForeground(
                 targetDisplayId, allowedPackages, HOME, permissionControllerPackage());
         if (foreground == null) return fail("app_not_allowed");
@@ -1719,7 +1723,7 @@ final class VirtualDisplayController {
                 return isVirtualDisplayOn();
             }
             long now = SystemClock.uptimeMillis();
-            if (use == DisplayUse.INPUT && !forceWake && lastInteractiveAtMs != 0L
+            if (use == DisplayUse.INPUT && !forceWake && isVirtualDisplayOn() && lastInteractiveAtMs != 0L
                     && now - lastInteractiveAtMs < INTERACTIVE_REUSE_MS) return true;
             BooleanSupplier inputInteractive = () -> isInputInteractive(pm);
             if (!forceWake && use.ready(isVirtualDisplayOn(), inputInteractive)) {
@@ -1770,7 +1774,7 @@ final class VirtualDisplayController {
         VirtualDisplay current = display;
         if (current == null || displayId <= Display.DEFAULT_DISPLAY) return false;
         Display target = current.getDisplay();
-        return target != null && target.getDisplayId() == displayId && target.getState() == Display.STATE_ON;
+        return target != null && target.isValid() && target.getDisplayId() == displayId && target.getState() == Display.STATE_ON;
     }
 
     private boolean hasIndependentDisplayGroup() {
@@ -1821,17 +1825,23 @@ final class VirtualDisplayController {
         }
     }
 
+    // Only the target display can veto input here. On older systems a locked physical
+    // screen can make the global flag false even for an active, independent display.
+    // The caller still checks STATE_ON, ownership and the allowed foreground app.
+    static boolean inputReady(Boolean displayInteractive) {
+        return !Boolean.FALSE.equals(displayInteractive);
+    }
+
     private boolean isInputInteractive(Object pm) {
-        try {
-            if (virtualTouchscreen == null && Build.VERSION.SDK_INT < 36
-                    && !((android.os.PowerManager) pm).isInteractive()) return false;
-            if (Build.VERSION.SDK_INT < 34) return true;
-            return (Boolean) pm.getClass().getMethod("isInteractive", int.class).invoke(pm, displayId);
-        } catch (Throwable ignored) {
-            // Before API 34 InputManager gates injected touch on global interactivity.
-            // An awake independent display group contributes to that state.
-            return ((android.os.PowerManager) pm).isInteractive();
+        Boolean interactive = null;
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                interactive = (Boolean) pm.getClass().getMethod("isInteractive", int.class).invoke(pm, displayId);
+            } catch (ReflectiveOperationException | SecurityException unsupported) {
+                // Without a per-display signal, Android decides when dispatching to this display.
+            }
         }
+        return inputReady(interactive);
     }
 
     private void wakeDisplayGroup(Object pm) {

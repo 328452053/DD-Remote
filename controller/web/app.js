@@ -63,6 +63,7 @@
       textFailed: '文字未能输入 Android 设备，请重试。',
       inputFailed: 'Android 设备未能执行这次操作，请重试。',
       inputScreenUnavailable: '虚拟屏幕暂时无法操作。请稍等片刻再试。',
+      inputScreenGone: '虚拟屏幕已断开。请等待画面恢复后再试。',
       inputAppUnavailable: '当前应用还不能接收远程输入。请等应用打开，或在 Android 设备上检查允许远控的应用。',
       inputIgnored: '虚拟屏幕没有接收这次输入。请等画面更新后再试。',
       inputDenied: 'Android 系统拒绝了远程输入。请检查「开发者选项」中的模拟输入权限。若没有此项，请在被控端的 DD远程「授权方式」查看详情。',
@@ -170,6 +171,7 @@
       textFailed: 'The text could not be entered on the Android device. Try again.',
       inputFailed: 'The Android device could not complete that action. Try again.',
       inputScreenUnavailable: 'The virtual screen is temporarily unavailable for input. Try again in a moment.',
+      inputScreenGone: 'The virtual screen disconnected. Wait for the picture to return and try again.',
       inputAppUnavailable: 'The current app cannot receive remote input yet. Wait for it to open or check the list of allowed apps on the Android device.',
       inputIgnored: 'The virtual screen did not accept this input. Wait for the picture to update and try again.',
       inputDenied: 'Android blocked remote input. Check Developer options for simulated input. If unavailable, open Authorization in DD-Remote on the Android device.',
@@ -1493,7 +1495,9 @@
   const inputActions = new Set(['touch', 'tap', 'swipe', 'scroll', 'key', 'keyev', 'text']);
 
   function showInputFailure(op, error) {
-    if (error === 'virtual display is not interactive' || error === 'virtual display unavailable') {
+    if (error === 'virtual display unavailable') {
+      showNote(words.inputScreenGone);
+    } else if (error === 'virtual display is not interactive') {
       showNote(words.inputScreenUnavailable);
     } else if (error === 'app_not_allowed') {
       showNote(words.inputAppUnavailable);
