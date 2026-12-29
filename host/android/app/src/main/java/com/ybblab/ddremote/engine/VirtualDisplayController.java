@@ -37,7 +37,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -91,6 +90,12 @@ final class VirtualDisplayController {
     }
 
     private Context context;
+    private volatile IRemoteAppLauncher appLauncher;
+
+    void setAppLauncher(IRemoteAppLauncher launcher) {
+        appLauncher = launcher;
+    }
+
     private Object virtualDevice;
     private volatile boolean deviceKeyboard;
     private volatile Object virtualTouchscreen;
@@ -133,7 +138,7 @@ final class VirtualDisplayController {
                     permissionControllerPackage = (String) name;
                 } else {
                     android.content.pm.ResolveInfo info = pm.resolveActivity(
-                            new android.content.Intent("android.content.pm.action.REQUEST_PERMISSIONS"),
+                            new Intent("android.content.pm.action.REQUEST_PERMISSIONS"),
                             android.content.pm.PackageManager.MATCH_SYSTEM_ONLY);
                     permissionControllerPackage = info != null && info.activityInfo != null
                             ? info.activityInfo.packageName : null;
@@ -1102,32 +1107,25 @@ final class VirtualDisplayController {
         if (!prepareDisplay("launch", false)) {
             throw new IllegalStateException("virtual display is not interactive");
         }
-        // Pin the launch to the host profile and send the same explicit MAIN intent as a launcher.
-        // An unqualified start may bring up a profile chooser when a cloned app is installed.
-        int user = DisplayContentInspector.engineUserId();
         boolean launcher = !HOME.getPackageName().equals(component.getPackageName());
-        Process process = launchCommand(user, id, component.flattenToString(), launcher)
-                .redirectErrorStream(true)
-                .start();
-        if (!process.waitFor(8, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
-            throw new IllegalStateException("Android activity launch timed out");
-        }
-        String output;
-        try (InputStream input = process.getInputStream()) {
-            output = new String(input.readNBytes(8192), StandardCharsets.UTF_8);
-        }
-        invalidateAllowedContentCache();
-        if (process.exitValue() != 0 || output.contains("Error:")) {
-            fail("Android could not start the selected activity");
+        if (launcher) {
+            // The launcher service needs a registered application thread. Let the
+            // host start the exact entry, then independently verify the result here.
+            IRemoteAppLauncher client = appLauncher;
+            if (client == null || !client.startMain(id, component.flattenToString())) {
+                fail("launch_activity_unavailable");
+                return Launch.REJECTED;
+            }
+        } else if (!startInternalActivity(id, component)) {
             return Launch.REJECTED;
         }
+        invalidateAllowedContentCache();
         lastLaunchedComponent = component.flattenToShortString();
         // Internal activities are explicit, protected targets. Home can still be waiting for the lock
         // transition to finish and must not make the server release the display while it settles.
         if (!launcher) return Launch.STARTED;
-        // am also exits successfully for a resolver, or when a task stayed on a different display.
-        long deadline = SystemClock.uptimeMillis() + 1000L;
+        // An accepted start is not proof of the foreground profile or display.
+        long deadline = SystemClock.uptimeMillis() + 2500L;
         do {
             if (id != getDisplayId()) {
                 fail("virtual display unavailable");
@@ -1147,19 +1145,28 @@ final class VirtualDisplayController {
             }
             SystemClock.sleep(40);
         } while (SystemClock.uptimeMillis() < deadline);
-        fail("Android could not start the selected activity");
+        fail("launch_target_unconfirmed");
         return Launch.UNCONFIRMED;
     }
 
-    static ProcessBuilder launchCommand(int user, int display, String component, boolean launcher) {
-        if (user < 0 || display <= Display.DEFAULT_DISPLAY) throw new IllegalArgumentException("invalid launch target");
-        ProcessBuilder command = new ProcessBuilder("/system/bin/am", "start",
-                "--user", String.valueOf(user), "--display", String.valueOf(display), "-n", component);
-        if (launcher) {
-            Collections.addAll(command.command(), "-a", Intent.ACTION_MAIN, "-c", Intent.CATEGORY_LAUNCHER,
-                    "-f", String.valueOf(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+    // The private desktop and test activity have no launcher entry.
+    private boolean startInternalActivity(int display, ComponentName component) throws Exception {
+        Process process = internalLaunchCommand(DisplayContentInspector.engineUserId(), display, component.flattenToString())
+                .redirectErrorStream(true).start();
+        if (!process.waitFor(8, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new IllegalStateException("Android activity launch timed out");
         }
-        return command;
+        try (InputStream input = process.getInputStream()) {
+            String output = new String(input.readNBytes(8192), StandardCharsets.UTF_8);
+            return process.exitValue() == 0 && !output.contains("Error:") || fail("launch_activity_unavailable");
+        }
+    }
+
+    static ProcessBuilder internalLaunchCommand(int user, int display, String component) {
+        if (user < 0 || display <= Display.DEFAULT_DISPLAY) throw new IllegalArgumentException("invalid launch target");
+        return new ProcessBuilder("/system/bin/am", "start",
+                "--user", String.valueOf(user), "--display", String.valueOf(display), "-n", component);
     }
 
     static boolean launchReachedTarget(String pkg, String topPkg, String permissionController) {

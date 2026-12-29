@@ -280,7 +280,10 @@ class Sessions(private val app: RemoteApp) {
             val triedShell = adb.isShellReady
             if (triedShell && !adb.shell(command, 15_000L).contains("[ADB_")) null
             else {
-                val failure = wirelessFailure(adb.failure.value, adb.isWirelessDebuggingEnabled(), adb.isPreviouslyPaired)
+                val failure = wirelessFailure(
+                    adb.failure.value, adb.isWirelessDebuggingEnabled(), adb.isPreviouslyPaired,
+                    retryLocal = triedShell && adb.hasLocalAdbPort,
+                )
                 // A shell timeout can drop an otherwise valid connection. Start rediscovery now.
                 // The ready event retries the launch without replaying a possibly completed command.
                 if (triedShell && failure == StartProblem.WIRELESS_RETRY && _enabled.value &&
@@ -329,8 +332,11 @@ class Sessions(private val app: RemoteApp) {
     }
 }
 
-internal fun wirelessFailure(reason: AirPairingFailure?, enabled: Boolean?, paired: Boolean): Sessions.StartProblem = when {
+internal fun wirelessFailure(
+    reason: AirPairingFailure?, enabled: Boolean?, paired: Boolean, retryLocal: Boolean = false,
+): Sessions.StartProblem = when {
     reason == AirPairingFailure.PAIRING_REQUIRED -> Sessions.StartProblem.NEEDS_ACCESS
+    paired && retryLocal -> Sessions.StartProblem.WIRELESS_RETRY
     reason == AirPairingFailure.WIFI_UNAVAILABLE -> Sessions.StartProblem.WIFI_REQUIRED
     enabled == false || reason == AirPairingFailure.WIRELESS_DEBUGGING_OFF -> Sessions.StartProblem.WIRELESS_OFF
     paired -> Sessions.StartProblem.WIRELESS_RETRY

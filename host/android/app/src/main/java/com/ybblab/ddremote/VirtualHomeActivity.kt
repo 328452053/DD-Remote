@@ -255,8 +255,7 @@ class VirtualHomeActivity : Activity() {
 
     private fun loadEntries(): List<AppEntry> {
         val pm = packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val entries = pm.queryIntentActivities(intent, 0)
+        val entries = pm.hostLauncherActivities()
             .filter {
                 it.activityInfo.packageName != packageName &&
                     app.appPolicy.isPackageAllowed(it.activityInfo.packageName)

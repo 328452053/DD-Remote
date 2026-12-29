@@ -37,6 +37,7 @@ import com.ybblab.ddremote.PairingRegistry
 import com.ybblab.ddremote.R
 import com.ybblab.ddremote.RemoteService
 import com.ybblab.ddremote.RemoteApp
+import com.ybblab.ddremote.hostLauncherActivities
 import com.ybblab.ddremote.tailnet.TailnetState
 import com.ybblab.ddremote.ui.icons.RemoteIcons
 import com.ybblab.ddremote.ui.theme.AppShapes
@@ -470,7 +471,7 @@ fun AppsScreen(app: RemoteApp, onBack: () -> Unit) {
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) {
             val pm = context.packageManager
-            pm.queryIntentActivities(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER), 0)
+            pm.hostLauncherActivities()
                 .filter { it.activityInfo.packageName != context.packageName }
                 .map { Triple(it.loadLabel(pm).toString(), it.activityInfo.packageName, runCatching { it.loadIcon(pm) }.getOrNull()) }
                 .distinctBy { it.second }

@@ -31,7 +31,7 @@ import java.util.Set;
  * and hands its protected Binder to the owning app only after verifying package identity.
  */
 public final class EngineMain {
-    public static final int PROTOCOL_VERSION = 22;
+    public static final int PROTOCOL_VERSION = 23;
     private static final int MAX_FRAME = 512 * 1024;
     private static final int DEFAULT_WIDTH = 720, DEFAULT_HEIGHT = 1280, DEFAULT_DENSITY = 320;
     private static final int MIN_SIDE = 360, MAX_SIDE = 3840, MAX_PIXELS = 4_700_000;
@@ -336,7 +336,8 @@ public final class EngineMain {
         }
 
         @Override
-        public synchronized void attach(IBinder token, IRemoteEngineListener listener, IRemoteTextInput textInput) {
+        public synchronized void attach(IBinder token, IRemoteEngineListener listener, IRemoteTextInput textInput,
+                                        IRemoteAppLauncher launcher) {
             checkOwner();
             if (token == null || !token.isBinderAlive()) {
                 throw new IllegalArgumentException("owner unavailable");
@@ -345,11 +346,13 @@ public final class EngineMain {
             owner = token;
             this.listener = listener;
             this.textInput = textInput;
+            controller.setAppLauncher(launcher);
             waitingForKey = false;
             death = () -> {
                 attached = false;
                 this.listener = null;
                 this.textInput = null;
+                controller.setAppLauncher(null);
                 fastOfferUntilMs = android.os.SystemClock.elapsedRealtime() + 15_000L;
                 controller.setStreamEnabled(false);
                 controller.releaseKeyboardLater();

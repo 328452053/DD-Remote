@@ -1217,7 +1217,7 @@
   const WARN_AFTER = 2, LOAD_MS = 22000, DIAL_HANDOVER_DEBOUNCE_MS = 1500;
   let current = null, currentOrigin = '', routeEndpoint = '', routeRequest = null, routeTimer = 0, dialTry = 1, dialTimer = 0, dialTick = 0, helloed = false;
   let routeNeedsRetry = false;
-  let routeHealthy = false, lanTimer = 0, lanRequest = null;
+  let routeHealthy = false, lanTimer = 0, lanRequest = null, lanCheckPending = false;
   let dialGeneration = 0, dialRequest = null, lastDialAt = 0, networkRedialTimer = 0;
   const frame = $('phone-frame');
   let pendingTunnel = null;
@@ -1365,6 +1365,7 @@
     routeHealthy = false;
     clearTimeout(lanTimer);
     lanTimer = 0;
+    lanCheckPending = false;
     lanRequest?.abort();
     lanRequest = null;
   }
@@ -1373,7 +1374,10 @@
   // Its upgrade has a separate, finite schedule from transport recovery.
   const lanDelays = [500, 2000, 6000];
   function scheduleLanCheck(attempt = 0) {
-    if (!current || !routeHealthy || lanRequest || attempt >= lanDelays.length ||
+    // Discovery may arrive after the last probe took its candidate snapshot.
+    // Coalesce changes while a probe runs, without cancelling the live route.
+    if (lanRequest) { lanCheckPending = true; return; }
+    if (!current || !routeHealthy || attempt >= lanDelays.length ||
         phones.some(p => p.ip === routeEndpoint && p.route === 'lan')) return;
     clearTimeout(lanTimer);
     lanTimer = setTimeout(async () => {
@@ -1390,7 +1394,8 @@
       } finally {
         if (request === lanRequest) {
           lanRequest = null;
-          scheduleLanCheck(attempt + 1);
+          scheduleLanCheck(lanCheckPending ? 0 : attempt + 1);
+          lanCheckPending = false;
         }
       }
     }, lanDelays[attempt]);

@@ -1474,7 +1474,7 @@ class RemoteHttpServer(
             } else {
                 var stage = "display"
                 runCatching {
-                    check(ensureDisplayReady(launchHome = false))
+                    check(ensureDisplayReady())
                     stage = "activity"
                     bridge.call(JSONObject().put("op", "launch").put("component", component)).json
                         .also(::filterEngineStatus)
@@ -1961,7 +1961,7 @@ class RemoteHttpServer(
             request.method == "POST" && request.path == "/api/launch" -> {
                 val component = bodyJson(request).getString("component")
                 require(allowedComponents().contains(component))
-                check(ensureDisplayReady(launchHome = false))
+                check(ensureDisplayReady())
                 if (!requireNotNull(session).canUseSession()) return sessionEnded(session)
                 engine(JSONObject().put("op", "launch").put("component", component), device, component).also {
                     if (it.status == 200) onAppOpening()
@@ -1987,8 +1987,7 @@ class RemoteHttpServer(
     }
 
     private fun allowedComponents(): Set<String> {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val allowed = context.packageManager.queryIntentActivities(intent, 0)
+        val allowed = context.packageManager.hostLauncherActivities()
             .filter {
                 it.activityInfo.packageName != context.packageName &&
                     appPolicy.isPackageAllowed(it.activityInfo.packageName)
@@ -2091,8 +2090,7 @@ class RemoteHttpServer(
             return JSONArray(it.payload)
         }
         val pm = context.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val items = pm.queryIntentActivities(intent, 0)
+        val items = pm.hostLauncherActivities()
             .filter {
                 it.activityInfo.packageName != context.packageName &&
                     allowed.contains(it.activityInfo.packageName)

@@ -61,6 +61,8 @@
       engineWirelessRetry: '正在重新连接被控设备的无线调试，暂时无需重新配对。',
       linkEngineStartFailed: '启动远程引擎失败。请在被控端打开 DD远程检查授权，或重启远程服务。后台还会继续尝试。',
       linkEngineDisplayFailed: '远程引擎在线，但虚拟屏幕还没能恢复。请在被控端检查服务状态。',
+      launchActivityUnavailable: '此应用在当前用户下不可用，请检查主应用是否已启用。',
+      launchUnconfirmed: '未能在虚拟屏幕打开主应用，请检查设备上是否出现了应用选择提示。',
       launchDisplayUnavailable: '虚拟屏幕还没准备好，暂时无法打开应用。',
       linkEngine: 'Android 设备正在恢复远程服务', linkEngineHelp: '等待 Android 设备恢复虚拟屏幕。如果持续无法恢复，请在 Android 设备上检查系统授权。',
       engineUnavailable: 'Android 设备的远程服务暂时没有响应。',
@@ -173,6 +175,8 @@
       engineWirelessRetry: 'Reconnecting to wireless debugging. No need to pair again right now.',
       linkEngineStartFailed: 'The remote engine could not start. Check access in DD-Remote on the Android device or restart the remote service. Background retries will continue.',
       linkEngineDisplayFailed: 'The remote engine is online, but the virtual screen has not recovered. Check the service on the Android device.',
+      launchActivityUnavailable: 'This app is unavailable in the current profile. Check that the main app is enabled.',
+      launchUnconfirmed: 'The main app did not open on the virtual screen. Check the device for an app chooser.',
       launchDisplayUnavailable: 'The virtual screen is not ready. Try opening the app again shortly.',
       linkEngine: 'The Android device is restarting its remote service', linkEngineHelp: 'Waiting for the virtual screen. If it stalls, check the system permission on the Android device.',
       engineUnavailable: "The Android device's remote service is not answering right now.",
@@ -737,7 +741,12 @@
     if (softwareDecode) cfg.hardwareAcceleration = 'prefer-software';
     if (!retry) setDisplaySize(displayWidth || width, displayHeight || height);
     if (!retry && h264Config?.streamId === streamId) {
-      if (h264Config.codec === codec && h264Config.width === width && h264Config.height === height) {
+      // A provisional config may know the encoded size before the virtual display size.
+      // Decoders capture both, so a corrected input coordinate space needs a fresh source.
+      const sameDisplay = (h264Config.displayWidth || h264Config.width) === (displayWidth || width) &&
+        (h264Config.displayHeight || h264Config.height) === (displayHeight || height);
+      if (!sameDisplay) pendingChunks = [];
+      if (sameDisplay && h264Config.codec === codec && h264Config.width === width && h264Config.height === height) {
         h264Config.provisional = provisional;
         return;
       }
@@ -2124,6 +2133,7 @@
         if (msg.leakedToDefaultDisplay === true) leakBanner.hidden = false;
         if (!homeLaunch || (msg.requestId !== undefined && msg.requestId !== homeLaunch.id)) return;
         if (msg.ok === true) {
+          if (!phoneHome) { clearHomeLaunch(); return; }
           syncLocalHome(false);
           out.send(JSON.stringify({ type: 'status' }));
           const launchId = homeLaunch.id;
@@ -2172,6 +2182,8 @@
 
   function localizeServerError(code) {
     if (code === 'engine_unavailable') return words.engineUnavailable;
+    if (code === 'launch_activity_unavailable') return words.launchActivityUnavailable;
+    if (code === 'launch_target_unconfirmed') return words.launchUnconfirmed;
     if (code === 'launch_display_unavailable') return words.launchDisplayUnavailable;
     if (code === 'unsupported_size' || code === 'resize_failed') return words.sizeFailed;
     if (code === 'too_many_requests') return words.tooManyRequests;
@@ -4403,7 +4415,9 @@
 
   function setPhoneHome(visible) {
     phoneHome = visible;
-    if (!visible) clearHomeLaunch();
+    // A profile chooser can hide the desktop before the engine rejects
+    // the launch. Keep the request until its reply or an actual app frame.
+    if (!visible && homeLaunch?.poll) clearHomeLaunch();
     if (!visible && localHomeShown) {
       if (localHomeLeaving) return;
       // The phone skipped frames while the desktop was visible. Resume with a new key frame.
@@ -4432,6 +4446,7 @@
   }
 
   function finishLeavingHome() {
+    clearHomeLaunch();
     clearTimeout(leaveTimer);
     localHomeLeaving = false;
     if (!phoneHome) {

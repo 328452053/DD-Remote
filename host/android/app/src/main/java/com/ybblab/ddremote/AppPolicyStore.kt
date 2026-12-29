@@ -10,6 +10,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
+import android.os.Process
+import android.os.UserHandle
 import androidx.core.content.ContextCompat
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -86,8 +89,7 @@ class AppPolicyStore(context: Context, preferencesName: String = "remote_app_pol
         allowedPackages().contains(packageName)
 
     private fun queryLauncherApps(): Set<String> = runCatching {
-        appContext.packageManager
-            .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        appContext.packageManager.hostLauncherActivities()
             .map { it.activityInfo.packageName }
             .filter { it != appContext.packageName }
             .toSet()
@@ -97,6 +99,16 @@ class AppPolicyStore(context: Context, preferencesName: String = "remote_app_pol
         private const val KEY_PACKAGES = "allowed_packages"
         private const val KEY_ALL = "allow_all"
     }
+}
+
+// Filter before deduplication: two profiles can expose identical flattened component names.
+internal fun PackageManager.hostLauncherActivities(): List<ResolveInfo> {
+    val user = Process.myUserHandle()
+    return queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        .filter { entry ->
+            val uid = entry.activityInfo?.applicationInfo?.uid ?: return@filter false
+            uid >= 0 && UserHandle.getUserHandleForUid(uid) == user
+        }
 }
 
 internal fun Context.selfTestComponent(): ComponentName? {
