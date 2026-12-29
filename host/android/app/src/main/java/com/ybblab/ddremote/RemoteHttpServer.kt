@@ -96,6 +96,8 @@ class RemoteHttpServer(
     @Volatile private var displayActive = false
     @Volatile private var activeDisplayId = android.view.Display.INVALID_DISPLAY
     @Volatile private var displayDensity = 320
+    private var displayStartFailure: DisplayStartFailure? = null
+    private var permanentFailureEngine: Any? = null
     private val uiPrefs by lazy { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
     private val customWallpapers: CustomWallpapers by lazy {
         (context.applicationContext as? RemoteApp)?.customWallpapers ?: CustomWallpapers(context)
@@ -310,44 +312,86 @@ class RemoteHttpServer(
 
     internal fun isDisplayActive(): Boolean = synchronized(displayLock) { displayActive }
 
+    internal fun displayStartFailure(): DisplayStartFailure? {
+        val current = bridge.connectedEngine()
+        return synchronized(displayLock) {
+            if (current == null || (permanentFailureEngine != null && permanentFailureEngine !== current)) {
+                permanentFailureEngine = null
+                displayStartFailure = null
+            }
+            displayStartFailure
+        }
+    }
+
+    private fun ensureDisplayOrUnavailable(launchHome: Boolean = true): Response? {
+        if (ensureDisplayReady(launchHome)) return null
+        val failure = displayStartFailure()
+        if (failure?.permanent == true) {
+            reportEngineRecovery()
+            return json(503, JSONObject().put("error", failure.reason))
+        }
+        return sessionUnavailable()
+    }
+
     /**
      * Brings up the isolated virtual display lazily when an authorized, unlocked controller connects
      * or runs a display action. Keeps standby free of any active VirtualDisplay while idle.
      */
-    internal fun ensureDisplayReady(launchHome: Boolean = true, allowDuringRecovery: Boolean = false): Boolean =
-        synchronized(displayLock) {
-            if (!running || (!allowDuringRecovery && engineRecovering.get())) return false
-            if (!syncAppPolicy()) return false
+    internal fun ensureDisplayReady(launchHome: Boolean = true, allowDuringRecovery: Boolean = false): Boolean {
+        val engine = bridge.connectedEngine() ?: return false
+        return synchronized(displayLock) {
+            if (permanentFailureEngine != null) {
+                if (permanentFailureEngine === engine) return@synchronized false
+                permanentFailureEngine = null
+                displayStartFailure = null
+            }
+            if (!running || (!allowDuringRecovery && engineRecovering.get())) return@synchronized false
+            if (!syncAppPolicy()) return@synchronized false
             val wasActive = displayActive
             idleTracker.markActive()
-            val health = runCatching { bridge.call("display_health").json }.getOrNull() ?: return false
+            val health = runCatching { bridge.call("display_health").json }.getOrNull() ?: return@synchronized false
             val existingId = health.optInt("display", -1)
             if (existingId > 0 && health.optBoolean("ok")) {
+                displayStartFailure = null
+                permanentFailureEngine = null
                 if (launchHome && !wasActive) {
                     val status = runCatching { bridge.call("status").json }.getOrNull()
-                    if (status?.optString("topComponent").isNullOrEmpty() && !launchDisplayHome()) return false
+                    if (status?.optString("topComponent").isNullOrEmpty() && !launchDisplayHome()) return@synchronized false
                 }
                 activeDisplayId = existingId
                 displayActive = true
                 if (!wasActive) selectSessionKeyboard()
                 readDisplaySize()
-                return true
+                return@synchronized true
             }
             if (existingId > 0) {
                 runCatching { bridge.call("release_display") }
             }
             val started = runCatching { bridge.call(startDisplayCommand()).json }.getOrNull()
             if (started?.optBoolean("ok") != true || started.optInt("display", -1) <= 0) {
+                val failure = if (started?.optBoolean("ok") != true) {
+                    DisplayFailure.classifyStartError(started?.optString("error"))
+                } else {
+                    DisplayStartFailure.UNAVAILABLE
+                }
+                displayStartFailure = failure
+                if (failure.permanent) {
+                    permanentFailureEngine = engine
+                    Log.w("DDRemote", "Virtual display denied by system: ${failure.reason}")
+                }
                 displayActive = false
-                return false
+                return@synchronized false
             }
-            if (launchHome && !launchDisplayHome()) return false
+            displayStartFailure = null
+            permanentFailureEngine = null
+            if (launchHome && !launchDisplayHome()) return@synchronized false
             activeDisplayId = started.getInt("display")
             displayActive = true
             selectSessionKeyboard()
             readDisplaySize()
             true
         }
+    }
 
     private fun launchDisplayHome(): Boolean {
         if (runCatching { bridge.call("home").json.optBoolean("ok") }.getOrDefault(false)) return true
@@ -410,7 +454,11 @@ class RemoteHttpServer(
             }
         }
         val result = (reply ?: JSONObject()).put("type", "display_result").put("ok", ok)
-        if (!ok && !result.has("error")) result.put("error", "resize_failed")
+        if (!ok && !result.has("error")) {
+            val permanent = displayStartFailure()?.takeIf { it.permanent }
+            if (permanent != null) reportEngineRecovery()
+            result.put("error", permanent?.reason ?: "resize_failed")
+        }
         putDisplayInfo(result)
         result.put("width", displayWidth).put("height", displayHeight).put("density", displayDensity)
         wsSessions.forEach { it.enqueueText(result.toString()) }
@@ -1057,12 +1105,16 @@ class RemoteHttpServer(
             idleTracker.markActive()
             notifyActiveControllers()
             workers.execute {
-                if (session.canUseSession() && ensureDisplayReady()) {
-                    runCatching { bridge.call("status").json }.getOrNull()?.let { reply ->
-                        session.enqueueText(reply.put("type", "status").also(::putDisplayInfo).toString())
+                if (session.canUseSession()) {
+                    if (ensureDisplayReady()) {
+                        runCatching { bridge.call("status").json }.getOrNull()?.let { reply ->
+                            session.enqueueText(reply.put("type", "status").also(::putDisplayInfo).toString())
+                        }
+                        session.enqueueText(currentAudioStateJson().toString())
+                        syncStreamConfig(session)
+                    } else if (displayStartFailure()?.permanent == true) {
+                        reportEngineRecovery()
                     }
-                    session.enqueueText(currentAudioStateJson().toString())
-                    syncStreamConfig(session)
                 }
             }
 
@@ -1471,16 +1523,21 @@ class RemoteHttpServer(
             val component = msg.optString("component")
             val reply = if (!allowedComponents().contains(component)) {
                 JSONObject().put("ok", false).put("error", "app_not_allowed")
+            } else if (!ensureDisplayReady()) {
+                val permanent = displayStartFailure()?.takeIf { it.permanent }
+                if (permanent != null) {
+                    reportEngineRecovery()
+                    JSONObject().put("ok", false).put("error", permanent.reason)
+                } else {
+                    JSONObject().put("ok", false).put("error", "launch_display_unavailable")
+                }
             } else {
-                var stage = "display"
                 runCatching {
-                    check(ensureDisplayReady())
-                    stage = "activity"
                     bridge.call(JSONObject().put("op", "launch").put("component", component)).json
                         .also(::filterEngineStatus)
                 }.getOrElse {
-                    android.util.Log.w("DDRemote", "Remote app launch failed at $stage: ${it.javaClass.simpleName}")
-                    JSONObject().put("ok", false).put("error", if (stage == "display") "launch_display_unavailable" else "engine_unavailable")
+                    android.util.Log.w("DDRemote", "Remote app launch failed at activity: ${it.javaClass.simpleName}")
+                    JSONObject().put("ok", false).put("error", "engine_unavailable")
                 }
             }
             if (reply.optBoolean("ok")) onAppOpening()
@@ -1911,15 +1968,17 @@ class RemoteHttpServer(
                 val body = bodyJson(request)
                 val component = body.getString("component")
                 require(component in allowedComponents())
-                check(ensureDisplayReady(launchHome = false))
+                ensureDisplayOrUnavailable(launchHome = false)?.let { return it }
                 if (!requireNotNull(session).canUseSession()) return sessionEnded(session)
                 val result = bridge.call(JSONObject().put("op", "open_task").put("id", body.getInt("id")).put("component", component)).json
                 if (result.optBoolean("ok")) onAppOpening()
                 json(if (result.optBoolean("ok")) 200 else 409, result)
             }
             request.method == "GET" && request.path == "/api/frame" -> {
-                if (!running || engineRecovering.get()) return json(503, JSONObject().put("error", "engine_unavailable"))
-                check(ensureDisplayReady())
+                if (!running || engineRecovering.get()) {
+                    return json(503, JSONObject().put("error", displayStartFailure()?.takeIf { it.permanent }?.reason ?: "engine_unavailable"))
+                }
+                ensureDisplayOrUnavailable()?.let { return it }
                 if (!requireNotNull(session).canUseSession()) return sessionEnded(session)
                 val result = bridge.call("frame")
                 if (!running) return json(503, JSONObject().put("error", "engine_unavailable"))
@@ -1961,7 +2020,7 @@ class RemoteHttpServer(
             request.method == "POST" && request.path == "/api/launch" -> {
                 val component = bodyJson(request).getString("component")
                 require(allowedComponents().contains(component))
-                check(ensureDisplayReady())
+                ensureDisplayOrUnavailable()?.let { return it }
                 if (!requireNotNull(session).canUseSession()) return sessionEnded(session)
                 engine(JSONObject().put("op", "launch").put("component", component), device, component).also {
                     if (it.status == 200) onAppOpening()
@@ -1970,7 +2029,7 @@ class RemoteHttpServer(
             request.method == "POST" && request.path in setOf("/api/tap", "/api/touch", "/api/swipe", "/api/key", "/api/text") -> {
                 val body = bodyJson(request)
                 body.put("op", request.path.substringAfterLast('/'))
-                check(ensureDisplayReady(launchHome = false))
+                ensureDisplayOrUnavailable(launchHome = false)?.let { return it }
                 if (!requireNotNull(session).canUseSession()) return sessionEnded(session)
                 engine(body, device)
             }

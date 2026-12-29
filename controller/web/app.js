@@ -61,6 +61,7 @@
       engineWirelessRetry: '正在重新连接被控设备的无线调试，暂时无需重新配对。',
       linkEngineStartFailed: '启动远程引擎失败。请在被控端打开 DD远程检查授权，或重启远程服务。后台还会继续尝试。',
       linkEngineDisplayFailed: '远程引擎在线，但虚拟屏幕还没能恢复。请在被控端检查服务状态。',
+      linkEngineDisplayPermission: '这台 Android 系统拒绝创建独立可信虚拟屏幕（缺少系统权限）。DD远程不会继续重试；请换用支持独立虚拟屏幕的设备或系统。',
       launchActivityUnavailable: '此应用在当前用户下不可用，请检查主应用是否已启用。',
       launchUnconfirmed: '未能在虚拟屏幕打开主应用，请检查设备上是否出现了应用选择提示。',
       launchDisplayUnavailable: '虚拟屏幕还没准备好，暂时无法打开应用。',
@@ -175,6 +176,7 @@
       engineWirelessRetry: 'Reconnecting to wireless debugging. No need to pair again right now.',
       linkEngineStartFailed: 'The remote engine could not start. Check access in DD-Remote on the Android device or restart the remote service. Background retries will continue.',
       linkEngineDisplayFailed: 'The remote engine is online, but the virtual screen has not recovered. Check the service on the Android device.',
+      linkEngineDisplayPermission: 'This Android system refused permission to create an independent trusted virtual screen. DD-Remote has stopped retrying; use a device or system build that supports it.',
       launchActivityUnavailable: 'This app is unavailable in the current profile. Check that the main app is enabled.',
       launchUnconfirmed: 'The main app did not open on the virtual screen. Check the device for an app chooser.',
       launchDisplayUnavailable: 'The virtual screen is not ready. Try opening the app again shortly.',
@@ -513,7 +515,7 @@
   let engineRecovering = false;
   let engineReason = '';
   const engineNeedsAction = () => ['access', 'startup_failed', 'engine_timeout', 'display_unavailable',
-    'wifi_required', 'wireless_off', 'wireless_pairing'].includes(engineReason);
+    'display_permission_denied', 'wifi_required', 'wireless_off', 'wireless_pairing'].includes(engineReason);
   const engineTitle = () => engineReason === 'access' ? words.linkEngineAccess
     : engineNeedsAction() ? words.linkEngineFailed : words.linkEngine;
   const engineHelp = () => engineReason === 'access' ? words.linkEngineAccessHelp
@@ -521,6 +523,7 @@
     : engineReason === 'wireless_off' ? words.engineWirelessOff
     : engineReason === 'wireless_pairing' ? words.engineWirelessPair
     : engineReason === 'wireless_retry' ? words.engineWirelessRetry
+    : engineReason === 'display_permission_denied' ? words.linkEngineDisplayPermission
     : engineReason === 'display_unavailable' ? words.linkEngineDisplayFailed
     : engineNeedsAction() ? words.linkEngineStartFailed
     : [words.linkEngineHelp, words.linkAttempt(linkAttempts)].filter(Boolean).join(' ');
@@ -2112,7 +2115,10 @@
           const topIsApp = !!top && !top.endsWith('/.VirtualHomeActivity') && !top.endsWith('/com.ybblab.ddremote.VirtualHomeActivity');
           setPhoneHome(msg.home && !topIsApp);
         }
-        if (msg.type === 'display_result') { $('error').textContent = msg.ok ? '' : words.sizeFailed; if (!msg.ok) setTimeout(() => { $('error').textContent = ''; }, 4000); }
+        if (msg.type === 'display_result') {
+          $('error').textContent = msg.ok ? '' : (msg.error === 'display_permission_denied' ? words.linkEngineDisplayPermission : words.sizeFailed);
+          if (!msg.ok) setTimeout(() => { $('error').textContent = ''; }, 4000);
+        }
       }
       if (msg.type === 'video_config') {
         initH264Decoder(msg);
@@ -2182,9 +2188,13 @@
 
   function localizeServerError(code) {
     if (code === 'engine_unavailable') return words.engineUnavailable;
+    if (code === 'display_permission_denied') return words.linkEngineDisplayPermission;
     if (code === 'launch_activity_unavailable') return words.launchActivityUnavailable;
     if (code === 'launch_target_unconfirmed') return words.launchUnconfirmed;
     if (code === 'launch_display_unavailable') return words.launchDisplayUnavailable;
+    if (code === 'app_not_allowed') return words.inputAppUnavailable;
+    if (code === 'virtual display unavailable') return words.inputScreenGone;
+    if (code === 'virtual display is not interactive') return words.inputScreenUnavailable;
     if (code === 'unsupported_size' || code === 'resize_failed') return words.sizeFailed;
     if (code === 'too_many_requests') return words.tooManyRequests;
     return words.operationFailed;
@@ -2621,7 +2631,8 @@
       }
     } catch (e) {
       if (fallbackRequest === request && !stopped && token && !live() && !canResumeDirect()) {
-        if (e.code === 'engine_unavailable') showEngineRecovery();
+        if (e.code === 'display_permission_denied') showEngineRecovery(e.code);
+        else if (e.code === 'engine_unavailable') showEngineRecovery();
         else if (e.status === 503) { engineRecovering = false; if (linkKind !== 'picture') setLink('opening'); }
         else if (linkKind === 'engine' || linkKind === 'opening' || linkKind === 'picture') {
           engineRecovering = false;
@@ -4446,7 +4457,6 @@
   }
 
   function finishLeavingHome() {
-    clearHomeLaunch();
     clearTimeout(leaveTimer);
     localHomeLeaving = false;
     if (!phoneHome) {
