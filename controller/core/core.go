@@ -1080,14 +1080,17 @@ func shellHandler(h *hub, key, shellHost, shellOrigin string, proxies *proxySet,
 			http.Error(w, "post only", http.StatusMethodNotAllowed)
 			return
 		}
-		var body struct{ IP string }
+		var body struct {
+			IP      string
+			LANOnly bool
+		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256)).Decode(&body); err != nil {
 			http.Error(w, "invalid device", http.StatusBadRequest)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), routeRequestTimeout)
 		defer cancel()
-		endpoint, changed := proxies.reroute(ctx, body.IP)
+		endpoint, changed := proxies.reroute(ctx, body.IP, body.LANOnly)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"endpoint": endpoint, "changed": changed})
 	})

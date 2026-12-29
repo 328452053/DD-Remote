@@ -1217,6 +1217,7 @@
   const WARN_AFTER = 2, LOAD_MS = 22000, DIAL_HANDOVER_DEBOUNCE_MS = 1500;
   let current = null, currentOrigin = '', routeEndpoint = '', routeRequest = null, routeTimer = 0, dialTry = 1, dialTimer = 0, dialTick = 0, helloed = false;
   let routeNeedsRetry = false;
+  let routeHealthy = false, lanTimer = 0, lanRequest = null;
   let dialGeneration = 0, dialRequest = null, lastDialAt = 0, networkRedialTimer = 0;
   const frame = $('phone-frame');
   let pendingTunnel = null;
@@ -1269,6 +1270,7 @@
       current = null;
       currentOrigin = '';
       routeEndpoint = ''; routeNeedsRetry = false; clearTimeout(routeTimer);
+      stopLanCheck();
       clearTimeout(dialTimer);
       clearTimeout(networkRedialTimer); networkRedialTimer = 0;
       clearInterval(dialTick);
@@ -1317,6 +1319,7 @@
     current = p; routeEndpoint = p.ip; dialTry = attempt; helloed = false;
     routeNeedsRetry = false;
     clearTimeout(routeTimer);
+    stopLanCheck();
     $('phones-error').textContent = '';
     showRemote(true);
     dial(attempt > WARN_AFTER ? 'failed' : 'dialing');
@@ -1358,6 +1361,41 @@
       currentName: current.name, currentLabel: phoneLabel(current) });
   }
 
+  function stopLanCheck() {
+    routeHealthy = false;
+    clearTimeout(lanTimer);
+    lanTimer = 0;
+    lanRequest?.abort();
+    lanRequest = null;
+  }
+
+  // A healthy remote connection can win before Wi-Fi discovery or wake-up.
+  // Its upgrade has a separate, finite schedule from transport recovery.
+  const lanDelays = [500, 2000, 6000];
+  function scheduleLanCheck(attempt = 0) {
+    if (!current || !routeHealthy || lanRequest || attempt >= lanDelays.length ||
+        phones.some(p => p.ip === routeEndpoint && p.route === 'lan')) return;
+    clearTimeout(lanTimer);
+    lanTimer = setTimeout(async () => {
+      lanTimer = 0;
+      const request = lanRequest = new AbortController();
+      try {
+        const result = await api('/api/route', { ip: current.ip, lanOnly: true }, request.signal);
+        if (request !== lanRequest || !result.changed) return;
+        routeEndpoint = result.endpoint;
+        sendDevices();
+        postToFrame({ type: 'route_changed' });
+      } catch (_) {
+        // The existing connection remains usable when an upgrade fails.
+      } finally {
+        if (request === lanRequest) {
+          lanRequest = null;
+          scheduleLanCheck(attempt + 1);
+        }
+      }
+    }, lanDelays[attempt]);
+  }
+
   async function recoverRoute() {
     if (!current || !helloed || routeRequest === dialGeneration) return;
     clearTimeout(routeTimer);
@@ -1388,6 +1426,7 @@
     if (helloed) {
       postToFrame({ type: 'network_changed' });
       recoverRoute();
+      scheduleLanCheck();
       return;
     }
     // Avoid cancelling an in-flight /api/connect during rapid Wi-Fi/cellular flapping.
@@ -1417,8 +1456,8 @@
       cachedPhones = cachedPhones.filter(p => !received.has(p.ip));
     }
     sendDevices();
-    if (ip && (!phones.some(p => p.ip === routeEndpoint && p.online) ||
-        phones.some(p => p.route === 'lan' && p.discoverable && !oldLAN.has(p.ip)))) {
+    if (ip && phones.some(p => p.route === 'lan' && p.discoverable && !oldLAN.has(p.ip))) scheduleLanCheck();
+    if (ip && !phones.some(p => p.ip === routeEndpoint && p.online)) {
       clearTimeout(routeTimer);
       routeTimer = setTimeout(recoverRoute, 500);
     } else if (!wasOnline && phones.some(p => p.ip === ip && p.online)) networkChanged();
@@ -1558,6 +1597,11 @@
       // The page's lock asks this computer's owner; only the window around the page can do that.
       case 'unlock_request': tellHost({ type: 'unlock_request' }); break;
       case 'link':
+        if (m.state !== null) stopLanCheck();
+        else if (!routeHealthy) {
+          routeHealthy = true;
+          scheduleLanCheck();
+        }
         if (m.state === 'lost' || m.state === 'failed' || m.state === 'picture') {
           routeNeedsRetry = true;
           recoverRoute();
