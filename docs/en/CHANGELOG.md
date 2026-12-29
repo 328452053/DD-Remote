@@ -8,6 +8,16 @@
 All notable changes to DD-Remote are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.2]
+
+- The controller now tries to switch back to a direct LAN connection when both devices rejoin the same Wi-Fi network. If a paired wireless debugging connection drops, the host tries to reconnect and tells you when to connect to Wi-Fi, turn on wireless debugging, or pair again.
+- Fixed taps and swipes failing on some Android devices when the physical screen was off. Fixed taps landing in the wrong place after the virtual screen changed size.
+- Improved keyboard restoration when a session ends or disconnects unexpectedly. After you switch back to the phone keyboard, remote taps and swipes no longer change your keyboard selection.
+- On devices with cloned apps or multiple users, DD-Remote launches apps in the host's Android profile. If an app fails to open, the controller explains why and refreshes the desktop state. If Android denies permission to create a virtual screen, DD-Remote explains the restriction and stops retrying.
+- Improved Windows controller startup compatibility and added error messages and a diagnostic log to help troubleshoot crashes during startup.
+
+When upgrading from 0.4.1, we recommend updating both the host and controller apps. The iPhone and iPad package requires self-signing. Windows and macOS may warn about or block self-signed installers. The macOS package is not notarized by Apple.
+
 ## [0.4.1]
 
 - Faster, more reliable Tailcat pairing and cross-network connections: caches the relay list, races dual relay candidates with clearer stage timing, avoids wasted retries after network switches, and redacts IP addresses in diagnostic logs.
