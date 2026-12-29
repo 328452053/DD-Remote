@@ -61,7 +61,8 @@
       engineWirelessRetry: '正在重新连接被控设备的无线调试，暂时无需重新配对。',
       linkEngineStartFailed: '启动远程引擎失败。请在被控端打开 DD远程检查授权，或重启远程服务。后台还会继续尝试。',
       linkEngineDisplayFailed: '远程引擎在线，但虚拟屏幕还没能恢复。请在被控端检查服务状态。',
-      linkEngineDisplayPermission: '这台 Android 系统拒绝创建独立可信虚拟屏幕（缺少系统权限）。DD远程不会继续重试；请换用支持独立虚拟屏幕的设备或系统。',
+      linkEngineDisplayPermission: '被控设备的系统不允许创建独立可信虚拟屏幕。DD远程已停止尝试创建屏幕，请换用支持该功能的设备或系统。',
+      launchNotAllowed: '未获准打开此应用。请在被控设备上检查允许远控的应用列表。',
       launchActivityUnavailable: '此应用在当前用户下不可用，请检查主应用是否已启用。',
       launchUnconfirmed: '未能在虚拟屏幕打开主应用，请检查设备上是否出现了应用选择提示。',
       launchDisplayUnavailable: '虚拟屏幕还没准备好，暂时无法打开应用。',
@@ -176,7 +177,8 @@
       engineWirelessRetry: 'Reconnecting to wireless debugging. No need to pair again right now.',
       linkEngineStartFailed: 'The remote engine could not start. Check access in DD-Remote on the Android device or restart the remote service. Background retries will continue.',
       linkEngineDisplayFailed: 'The remote engine is online, but the virtual screen has not recovered. Check the service on the Android device.',
-      linkEngineDisplayPermission: 'This Android system refused permission to create an independent trusted virtual screen. DD-Remote has stopped retrying; use a device or system build that supports it.',
+      linkEngineDisplayPermission: 'Android refused permission to create an independent trusted virtual screen. DD-Remote has stopped trying to create it. Use a device or system build that supports it.',
+      launchNotAllowed: 'You are not allowed to open this app. Check the list of allowed apps on the Android device.',
       launchActivityUnavailable: 'This app is unavailable in the current profile. Check that the main app is enabled.',
       launchUnconfirmed: 'The main app did not open on the virtual screen. Check the device for an app chooser.',
       launchDisplayUnavailable: 'The virtual screen is not ready. Try opening the app again shortly.',
@@ -514,6 +516,7 @@
   let pendingJpeg = null, decodingJpeg = false, homeVideoGeneration = 0;
   let engineRecovering = false;
   let engineReason = '';
+  const displayDenied = () => engineRecovering && engineReason === 'display_permission_denied';
   const engineNeedsAction = () => ['access', 'startup_failed', 'engine_timeout', 'display_unavailable',
     'display_permission_denied', 'wifi_required', 'wireless_off', 'wireless_pairing'].includes(engineReason);
   const engineTitle = () => engineReason === 'access' ? words.linkEngineAccess
@@ -1486,6 +1489,7 @@
   }
 
   async function action(path, data) {
+    const session = sessionId;
     $('error').textContent = '';
     try {
       const res = await (await api('/api/' + path, 'POST', data)).json();
@@ -1494,7 +1498,10 @@
         leakBanner.hidden = !res.leakedToDefaultDisplay;
       }
     } catch (e) {
-      if (e.code === 'engine_unavailable') {
+      if (stopped || session !== sessionId) return;
+      if (e.code === 'display_permission_denied') {
+        showEngineRecovery(e.code);
+      } else if (e.code === 'engine_unavailable') {
         if (!live()) showEngineRecovery();
         else if (!engineRecovering) $('error').textContent = words.engineUnavailable;
       } else if (e.code === 'in_use' && !live() && !canResumeDirect()) {
@@ -2057,9 +2064,14 @@
     return true;
   }
 
-  function showEngineRecovery(reason) {
-    if (reason !== undefined) engineReason = reason;
+  function showEngineRecovery(reason = '') {
+    engineReason = reason;
     engineRecovering = true;
+    clearHomeLaunch();
+    if (displayDenied()) {
+      stopFallbackPoll();
+      closeVideoSocket();
+    }
     frameRecoverySince = 0;
     lastFps = 0;
     rttMs = null;
@@ -2149,6 +2161,8 @@
         } else {
           clearHomeLaunch();
           showNote(localizeServerError(msg.error));
+          // A chooser may have obscured home without ever producing a video frame.
+          if (!phoneHome) out.send(JSON.stringify({ type: 'status' }));
         }
         return;
       }
@@ -2192,7 +2206,7 @@
     if (code === 'launch_activity_unavailable') return words.launchActivityUnavailable;
     if (code === 'launch_target_unconfirmed') return words.launchUnconfirmed;
     if (code === 'launch_display_unavailable') return words.launchDisplayUnavailable;
-    if (code === 'app_not_allowed') return words.inputAppUnavailable;
+    if (code === 'app_not_allowed') return words.launchNotAllowed;
     if (code === 'virtual display unavailable') return words.inputScreenGone;
     if (code === 'virtual display is not interactive') return words.inputScreenUnavailable;
     if (code === 'unsupported_size' || code === 'resize_failed') return words.sizeFailed;
@@ -2362,6 +2376,7 @@
     const icon = $('link-icon');
     if (icon) icon.hidden = !(failed || ended || engineIssue);
     $('link-actions').hidden = !showActions;
+    $('link-retry').hidden = engineIssue && displayDenied();
     const cancelPhones = $('link-cancel-phones');
     if (cancelPhones) cancelPhones.hidden = !inApp || showActions;
     $('link-retry').textContent = !ended ? words.retry
@@ -2405,7 +2420,7 @@
   }
 
   function connectVideoSocket() {
-    if (!live() || !sessionId) return;
+    if (!live() || !sessionId || displayDenied()) return;
     closeVideoSocket();
     const socket = openSocket('/ws/video');
     mediaWs = socket;
@@ -2486,6 +2501,7 @@
           }
           if (msg.mediaRebind) closeVideoSocket();
         } else if (resumeSession) {
+          clearLocalHome();
           rtcFailCount = 0;
           closeRtc();
           closeVideoSocket();
@@ -2506,7 +2522,7 @@
         engineRecovering = false;
         if (msg.engineRecovering === true) {
           showEngineRecovery(msg.engineReason || '');
-        } else if (!resumed || linkKind === 'lost' || linkKind === 'failed') {
+        } else if (!resumed || linkKind === 'lost' || linkKind === 'failed' || linkKind === 'engine') {
           videoExpectedSince = lastControlAt;
           setLink('opening');
           if (preferH264) frameRecoverySince = lastControlAt;
@@ -2609,8 +2625,9 @@
       if (checkBlack) fallbackToJpeg();
       setLink(null);
       state(words.connected, true);
-    } catch (_) {
-      // Keep the last picture and let the streaming recovery continue.
+    } catch (e) {
+      if (e.code === 'display_permission_denied' && !request.signal.aborted && ws === socket &&
+          live() && !engineRecovering && generation === homeVideoGeneration) showEngineRecovery(e.code);
     } finally {
       clearTimeout(deadline);
       bitmap?.close();
@@ -2619,7 +2636,7 @@
   }
 
   async function scheduleFallbackPoll() {
-    if (stopped || fallbackRequest || canResumeDirect() || live()) return;
+    if (stopped || displayDenied() || fallbackRequest || canResumeDirect() || live()) return;
     const request = fallbackRequest = new AbortController();
     const deadline = setTimeout(() => request.abort(), 4000);
     try {
@@ -2644,7 +2661,7 @@
       clearTimeout(deadline);
       if (fallbackRequest === request) {
         fallbackRequest = null;
-        if (!stopped && !live() && !canResumeDirect()) pollTimer = setTimeout(scheduleFallbackPoll, 500);
+        if (!stopped && !displayDenied() && !live() && !canResumeDirect()) pollTimer = setTimeout(scheduleFallbackPoll, 500);
       }
     }
   }
@@ -3799,12 +3816,15 @@
     button.addEventListener('click', closeTask);
     async function openTask() {
       if (clearingTasks || button.disabled) return;
+      const session = sessionId;
       closeTasks();
       try {
         const res = await api('/api/tasks/open', 'POST', { id: task.id, component: task.component });
         if (!res.ok) throw new Error(String(res.status));
-      } catch (_) {
-        showNote(words.taskOpenFailed);
+      } catch (e) {
+        if (stopped || session !== sessionId) return;
+        if (e.code === 'display_permission_denied') showEngineRecovery(e.code);
+        else showNote(words.taskOpenFailed);
       }
     }
     preview.tabIndex = 0;
@@ -4367,8 +4387,9 @@
     }
     button?.classList.add('launching');
     const timer = setTimeout(() => {
+      const unanswered = !homeLaunch?.poll;
       clearHomeLaunch();
-      if (phoneHome && !stopped) showNote(words.operationFailed);
+      if (!stopped && (unanswered || phoneHome)) showNote(words.operationFailed);
       out.send(JSON.stringify({ type: 'status' }));
     }, 10000);
     homeLaunch = { id, button, timer };
@@ -4426,8 +4447,7 @@
 
   function setPhoneHome(visible) {
     phoneHome = visible;
-    // A profile chooser can hide the desktop before the engine rejects
-    // the launch. Keep the request until its reply or an actual app frame.
+    // Hiding the desktop and receiving video do not confirm the launch.
     if (!visible && homeLaunch?.poll) clearHomeLaunch();
     if (!visible && localHomeShown) {
       if (localHomeLeaving) return;
