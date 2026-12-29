@@ -83,11 +83,14 @@ final class RemoteKeyboard {
         if (current == null) return false;
         String phone = methods.phone(current);
         if (phone == null) return false;
-        if (id.equals(phone)) {
-            methods.ime("set", owner);
+        if (id.equals(phone) || id.equals(current)) {
+            // A virtual device can still have our IME selected after the owner
+            // chose a different keyboard on the phone. Prefer that live choice.
+            String target = id.equals(phone) ? owner : phone;
+            methods.ime("set", target);
             // A successful shell exit alone does not mean Android changed the selected IME.
             current = methods.current();
-            if (current == null || !owner.equals(methods.phone(current))) return false;
+            if (current == null || id.equals(current) || !target.equals(methods.phone(current))) return false;
         }
         // Another keyboard may have been picked manually. Never replace that choice.
         // Disabling a still-selected IME would let Android choose an arbitrary fallback.
