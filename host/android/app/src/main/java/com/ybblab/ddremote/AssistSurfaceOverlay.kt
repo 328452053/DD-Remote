@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Parcel
 import android.os.Process
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
@@ -36,8 +37,10 @@ import android.window.InputTransferToken
 import androidx.annotation.RequiresApi
 import com.ybblab.ddremote.engine.IRemoteEngine
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -57,6 +60,10 @@ class AssistSurfaceOverlay(
     private val displayManager = context.getSystemService(DisplayManager::class.java)
     private val thread = HandlerThread("ddremote-assist-surface", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
+    private val ownerTouchExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "ddremote-assist-owner-touch").apply { isDaemon = true }
+    }
+    @Volatile private var lastOwnerTouchSentMs = 0L
 
     private val islandOwnerToken = Binder()
     private val consentOwnerToken = Binder()
@@ -213,6 +220,23 @@ class AssistSurfaceOverlay(
             true
         }
         thread.quitSafely()
+        ownerTouchExecutor.shutdownNow()
+    }
+
+    private fun reportOwnerTouchToEngine(hardware: Boolean) {
+        if (released || !bridge.ready()) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastOwnerTouchSentMs < 150L) return
+        lastOwnerTouchSentMs = now
+        runCatching {
+            ownerTouchExecutor.execute {
+                if (!released && bridge.ready()) {
+                    runCatching {
+                        bridge.call(JSONObject().put("op", "assist_owner_touch").put("hardware", hardware))
+                    }
+                }
+            }
+        }
     }
 
     // ---- Surface thread implementation ----
@@ -242,7 +266,8 @@ class AssistSurfaceOverlay(
         }
 
         val showIsland = state.phase != AssistCoordinator.Phase.IDLE &&
-            state.phase != AssistCoordinator.Phase.PENDING_CONSENT
+            state.phase != AssistCoordinator.Phase.PENDING_CONSENT &&
+            !(state.phase == AssistCoordinator.Phase.ENDED && state.lastEndReason == AssistCoordinator.EndReason.SCREEN_LOCKED)
         if (!showIsland) {
             lastIslandState = null
             dismissIslandOnThread()
@@ -304,7 +329,13 @@ class AssistSurfaceOverlay(
             density = density,
             touchSlop = touchSlop,
             handler = handler,
-            onOwnerTouch = { assist.noteOwnerTouch() },
+            onOwnerTouch = {
+                assist.noteOwnerTouch()
+                reportOwnerTouchToEngine(hardware = true)
+            },
+            onOutsideTouch = { hardware ->
+                reportOwnerTouchToEngine(hardware = hardware)
+            },
             onToggleExpand = { expand ->
                 islandExpanded = expand
                 islandView?.setExpanded(expand)
@@ -352,6 +383,7 @@ class AssistSurfaceOverlay(
                 }
             },
         )
+        view.filterTouchesWhenObscured = true
         view.applySpec(spec, islandExpanded)
         val w = view.desiredWidth()
         val h = view.desiredHeight()
@@ -361,7 +393,7 @@ class AssistSurfaceOverlay(
             islandCollapsedY = topSafe
         }
         val bounds = computeIslandBounds(metrics, topSafe, w, h)
-        val root = HostRootContainer(context, secure = false, windowTitle = "DDRemote Assist Island").apply {
+        val root = HostRootContainer(context, secure = false, watchOutsideTouch = true, windowTitle = "DDRemote Assist Island").apply {
             addView(view, FrameLayout.LayoutParams(w, h))
         }
         var host: SurfaceControlViewHost? = null
@@ -566,6 +598,7 @@ class AssistSurfaceOverlay(
     private class HostRootContainer(
         context: Context,
         private val secure: Boolean,
+        private val watchOutsideTouch: Boolean = false,
         private val windowTitle: String,
     ) : FrameLayout(context) {
         override fun setLayoutParams(params: ViewGroup.LayoutParams?) {
@@ -573,6 +606,7 @@ class AssistSurfaceOverlay(
                 params.flags = params.flags or
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    (if (watchOutsideTouch) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else 0) or
                     (if (secure) WindowManager.LayoutParams.FLAG_SECURE else 0)
                 params.title = windowTitle
             }
@@ -606,6 +640,7 @@ class AssistSurfaceOverlay(
         private val touchSlop: Int,
         private val handler: Handler,
         private val onOwnerTouch: () -> Unit,
+        private val onOutsideTouch: (hardware: Boolean) -> Unit,
         private val onToggleExpand: (Boolean) -> Unit,
         private val onDragDelta: (startX: Int, startY: Int, dx: Int, dy: Int) -> Unit,
         private val onAction: (IslandAction) -> Unit,
@@ -806,6 +841,10 @@ class AssistSurfaceOverlay(
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                onOutsideTouch(event.deviceId > 0)
+                return false
+            }
             if (event.deviceId > 0 && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 onOwnerTouch()
             }

@@ -1778,10 +1778,11 @@
           target.postMessage({ type: 'language', lang: langPref }, targetOrigin);
           target.postMessage({ type: 'version', version: appVersion, appUpdates: true, quickBridge: !!(objectHost || textHost) }, targetOrigin);
           if (ip) {
+            const ephemeral = Boolean(currentMode?.ephemeral);
             api(`/api/pin?ip=${encodeURIComponent(ip)}`)
               .then(res => {
                 if (res && res.pin) {
-                  knownPins.set(ip, res.pin);
+                  if (!ephemeral) knownPins.set(ip, res.pin);
                   target.postMessage({ type: 'phone_pin', pin: res.pin }, targetOrigin);
                 }
               })
@@ -1851,7 +1852,7 @@
         }
         break;
       case 'devices': sendDevices(); break;
-      case 'phone_info': if (current?.ip) savePhoneInfo(current.ip, m); break;
+      case 'phone_info': if (current?.ip && !currentMode?.ephemeral) savePhoneInfo(current.ip, m); break;
       case 'phones': showRemote(false); break;
       case 'switch': { const p = phones.find(x => x.ip === m.ip); if (p && p.online) connect(p); break; }
     }

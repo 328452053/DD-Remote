@@ -152,7 +152,7 @@ internal class TailcatInvitations(
         nonce: String,
         device: PairingRegistry.DeviceInfo,
         via: PairingRegistry.Via,
-        grantAssist: (PairingRegistry.DeviceInfo, String) -> Triple<String, String, String>,
+        grantAssist: (PairingRegistry.DeviceInfo, String) -> Triple<String, String, String>?,
     ): Result {
         val unavailable = Result(ResultKind.UNAVAILABLE)
         if (!assistMode || !isCurrent(id) || !PEER.matches(peer) || !NONCE.matches(nonce)) return unavailable
@@ -170,7 +170,8 @@ internal class TailcatInvitations(
         val active = request?.takeIf { it.peer == peer && it.nonce == nonce } ?: return unavailable
         active.token?.let { return Result(ResultKind.PAIRED, it, active.assistGrant, active.permission, assist = true) }
         if (phase != Phase.APPROVED) return Result(ResultKind.WAITING, assist = true)
-        val (token, grant, permission) = grantAssist(active.device, peer)
+        val granted = grantAssist(active.device, peer) ?: return unavailable
+        val (token, grant, permission) = granted
         active.token = token
         active.assistGrant = grant
         active.permission = permission

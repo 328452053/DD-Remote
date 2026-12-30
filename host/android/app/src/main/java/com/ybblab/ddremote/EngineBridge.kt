@@ -31,10 +31,10 @@ import java.util.concurrent.atomic.AtomicReference
 class EngineBridge(private val context: Context) {
     data class Response(val json: JSONObject, val payload: ByteArray?)
     fun interface FrameListener {
-        fun onFrame(frameAtMs: Long, jpeg: ByteArray)
+        fun onFrame(frameAtMs: Long, jpeg: ByteArray, assist: Boolean)
     }
     fun interface H264Listener {
-        fun onPacket(streamId: Int, ptsUs: Long, flags: Int, data: ByteArray)
+        fun onPacket(streamId: Int, ptsUs: Long, flags: Int, data: ByteArray, assist: Boolean)
     }
     fun interface AudioListener {
         fun onPacket(streamId: Int, ptsUs: Long, flags: Int, data: ByteArray)
@@ -86,19 +86,19 @@ class EngineBridge(private val context: Context) {
     }
 
     private val engineListener = object : IRemoteEngineListener.Stub() {
-        override fun onFrame(frameAtMs: Long, jpeg: ByteArray?) {
+        override fun onFrame(frameAtMs: Long, jpeg: ByteArray?, assist: Boolean) {
             if (Binder.getCallingUid() != 2000) return
             if (jpeg == null || jpeg.isEmpty() || jpeg.size > MAX_FRAME) return
             frameListeners.forEach { listener ->
-                runCatching { listener.onFrame(frameAtMs, jpeg) }
+                runCatching { listener.onFrame(frameAtMs, jpeg, assist) }
             }
         }
 
-        override fun onH264(streamId: Int, ptsUs: Long, flags: Int, data: ByteArray?) {
+        override fun onH264(streamId: Int, ptsUs: Long, flags: Int, data: ByteArray?, assist: Boolean) {
             if (Binder.getCallingUid() != 2000) return
             if (data == null || data.isEmpty() || data.size > MAX_FRAME) return
             h264Listeners.forEach { listener ->
-                runCatching { listener.onPacket(streamId, ptsUs, flags, data) }
+                runCatching { listener.onPacket(streamId, ptsUs, flags, data, assist) }
             }
         }
 

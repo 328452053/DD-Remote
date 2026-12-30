@@ -356,6 +356,13 @@ func (ps *proxySet) findRouteWithMode(ctx context.Context, anchor netip.Addr, cu
 	for _, entry := range ps.allPins() {
 		pins[entry.IP] = entry.Pin
 	}
+	ps.mu.Lock()
+	for ip, pin := range ps.ephemeralPins {
+		if _, exists := pins[ip]; !exists {
+			pins[ip] = pin
+		}
+	}
+	ps.mu.Unlock()
 
 	ps.hub.mu.Lock()
 	phones := ps.hub.phonesLocked()

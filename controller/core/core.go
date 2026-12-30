@@ -1820,7 +1820,11 @@ func (ps *proxySet) selectProxy(addr netip.Addr, p *proxy) {
 }
 
 // Reuse the phone's browser origin when available, and let the OS assign new ports.
-func (ps *proxySet) listen(ip string) (net.Listener, error) {
+// Ephemeral assist sessions bind an unpersisted loopback port so they leave no trace in ports.json.
+func (ps *proxySet) listen(ip string, ephemeral bool) (net.Listener, error) {
+	if ephemeral {
+		return net.Listen("tcp", "127.0.0.1:0")
+	}
 	file := filepath.Join(ps.dir, "ports.json")
 	if ps.ports == nil {
 		ps.ports = map[string]int{}
@@ -1889,6 +1893,11 @@ func (ps *proxySet) open(ip, name string) (int, string, error) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	expected := ps.pinsLocked()[ip]
+	ephemeral := false
+	if expected == "" && ps.ephemeralPins != nil {
+		expected = ps.ephemeralPins[ip]
+		ephemeral = expected != ""
+	}
 	if ps.closed || expected == "" {
 		return 0, "", errors.New("device proxy is unavailable")
 	}
@@ -1897,7 +1906,7 @@ func (ps *proxySet) open(ip, name string) (int, string, error) {
 		p.probePath(ps, false)
 		return p.port, p.issueAuthCode(), nil
 	}
-	ln, err := ps.listen(ip)
+	ln, err := ps.listen(ip, ephemeral)
 	if err != nil {
 		return 0, "", err
 	}

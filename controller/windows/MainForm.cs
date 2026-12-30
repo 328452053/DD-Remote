@@ -645,7 +645,7 @@ sealed class MainForm : Form
 
     // ---- appearance: one light look on every platform, the design/ui.css canvas behind the pages
 
-    static readonly Color Canvas = Color.FromArgb(0xF5, 0xF6, 0xF8);
+    static readonly Color Canvas = Color.FromArgb(0xF2, 0xF2, 0xF7);
 
     // ---- language
 

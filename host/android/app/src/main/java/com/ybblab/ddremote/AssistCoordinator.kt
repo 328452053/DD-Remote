@@ -398,11 +398,13 @@ class AssistCoordinator(
         info: PairingRegistry.DeviceInfo,
         peerKey: String,
         permission: Permission = temporaryInvitePermission(),
-    ): TemporaryGuest {
+        screenUnlocked: Boolean = true,
+    ): TemporaryGuest? {
         val guest: TemporaryGuest
         val session: ActiveSession
         synchronized(lock) {
             expireLocked()
+            if (!screenUnlocked || activeSession != null) return null
             pendingRequest = null
             hostOffer = null
             reconnecting = false
@@ -580,8 +582,43 @@ class AssistCoordinator(
 
     /** Called immediately on ACTION_SCREEN_OFF or Keyguard lock. */
     fun onScreenLocked() {
-        val hasWork = synchronized(lock) { activeSession != null || pendingRequest != null }
+        val hasWork = synchronized(lock) { activeSession != null || pendingRequest != null || hostOffer != null }
         if (hasWork) endSession(EndReason.SCREEN_LOCKED)
+    }
+
+    /** Called when one trusted controller (or all trusted controllers when deviceId is null) is revoked. */
+    fun onDeviceRevoked(deviceId: String?) {
+        var endActive = false
+        var clearedConsent: PendingRequest? = null
+        synchronized(lock) {
+            val active = activeSession
+            if (active != null && !active.temporaryGuest && (deviceId == null || active.controllerId == deviceId)) {
+                endActive = true
+            }
+            val offer = hostOffer
+            if (offer != null && (deviceId == null || offer.targetDeviceId == deviceId)) {
+                hostOffer = null
+            }
+            if (!endActive) {
+                val pending = pendingRequest
+                if (pending != null && (deviceId == null || pending.controllerId == deviceId)) {
+                    clearedConsent = pending
+                    declinedRequests[pending.requestId] = clockMs() + DECLINED_RETENTION_MS
+                    pendingRequest = null
+                }
+                publishLocked()
+            }
+        }
+        if (endActive) {
+            endSession(EndReason.OWNER)
+        } else {
+            clearedConsent?.let { req ->
+                listeners.forEach {
+                    runCatching { it.onConsentCleared(req.requestId) }
+                    runCatching { it.onRequestDeclined(req, EndReason.OWNER) }
+                }
+            }
+        }
     }
 
     /** Periodic maintenance: expires timed-out requests/offers and clears the brief "Ended" banner state. */

@@ -31,7 +31,7 @@ import java.util.Set;
  * and hands its protected Binder to the owning app only after verifying package identity.
  */
 public final class EngineMain {
-    public static final int PROTOCOL_VERSION = 27;
+    public static final int PROTOCOL_VERSION = 28;
     private static final int MAX_FRAME = 512 * 1024;
     private static final int DEFAULT_WIDTH = 720, DEFAULT_HEIGHT = 1280, DEFAULT_DENSITY = 320;
     private static final int MIN_SIDE = 360, MAX_SIDE = 3840, MAX_PIXELS = 4_700_000;
@@ -190,7 +190,7 @@ public final class EngineMain {
         controller.setFrameListener(new VirtualDisplayController.FrameListener() {
             @Override
             public void onFrame(long frameAtMs, byte[] jpeg) {
-                binder.pushFrame(frameAtMs, jpeg);
+                binder.pushFrame(frameAtMs, jpeg, false);
             }
 
             @Override
@@ -211,13 +211,13 @@ public final class EngineMain {
 
             @Override
             public void onH264Packet(int streamId, long ptsUs, int flags, byte[] data) {
-                binder.pushH264(streamId, ptsUs, flags, data);
+                binder.pushH264(streamId, ptsUs, flags, data, false);
             }
         });
         binder.assist.setListener(new PhysicalDisplayController.Listener() {
             @Override
             public void onFrame(long frameAtMs, byte[] jpeg) {
-                binder.pushFrame(frameAtMs, jpeg);
+                binder.pushFrame(frameAtMs, jpeg, true);
             }
 
             @Override
@@ -239,7 +239,7 @@ public final class EngineMain {
 
             @Override
             public void onH264Packet(int streamId, long ptsUs, int flags, byte[] data) {
-                binder.pushH264(streamId, ptsUs, flags, data);
+                binder.pushH264(streamId, ptsUs, flags, data, true);
             }
 
             @Override
@@ -379,33 +379,33 @@ public final class EngineMain {
             }
         }
 
-        void pushFrame(long frameAtMs, byte[] jpeg) {
+        void pushFrame(long frameAtMs, byte[] jpeg, boolean assistMode) {
             IRemoteEngineListener target = listener;
             if (target == null || !attached || !running) return;
             try {
-                target.onFrame(frameAtMs, jpeg);
+                target.onFrame(frameAtMs, jpeg, assistMode);
             } catch (android.os.RemoteException ignored) {
                 // The owner's death recipient handles a lost listener. A busy Binder can also reject a frame.
             }
         }
 
-        void pushH264(int streamId, long ptsUs, int flags, byte[] data) {
+        void pushH264(int streamId, long ptsUs, int flags, byte[] data, boolean assistMode) {
             IRemoteEngineListener target = listener;
             if (target == null || !attached || !running) return;
             boolean key = (flags & H264Encoder.FLAG_KEY_FRAME) != 0;
             if (waitingForKey && !key) return;
             try {
-                target.onH264(streamId, ptsUs, flags, data);
+                target.onH264(streamId, ptsUs, flags, data, assistMode);
                 waitingForKey = false;
             } catch (android.os.TransactionTooLargeException tooLarge) {
                 waitingForKey = true;
                 handler.post(() -> {
-                    if (assist.isActive()) assist.onH264DeliveryTooLarge();
+                    if (assistMode) assist.onH264DeliveryTooLarge();
                     else controller.onH264DeliveryTooLarge();
                 });
             } catch (android.os.RemoteException ignored) {
                 if (!waitingForKey) handler.post(() -> {
-                    if (assist.isActive()) assist.requestKeyFrame();
+                    if (assistMode) assist.requestKeyFrame();
                     else controller.requestKeyFrame();
                 });
                 waitingForKey = true;
@@ -895,7 +895,7 @@ public final class EngineMain {
                 return new Reply(result, null);
             }
             case "assist_owner_touch": {
-                assist.noteOwnerTouch();
+                assist.noteOwnerTouch(request.optBoolean("hardware", false));
                 result.put("ok", true);
                 return new Reply(result, null);
             }

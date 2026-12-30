@@ -49,7 +49,7 @@ import com.ybblab.ddremote.rtc.RtcTransport
 
 /**
  * TLS-only HTTP/1.1 Keep-Alive + WebSocket server.
- * Supports low-latency scrcpy-style H.264 streaming (0x02) with automatic JPEG fallback (0x01).
+ * Supports low-latency Surface-to-codec H.264 streaming (0x02) with automatic JPEG fallback (0x01).
  */
 class RemoteHttpServer(
     private val context: Context,
@@ -149,10 +149,11 @@ class RemoteHttpServer(
         runCatching { workers.execute { synchronized(displayLock) { if (running) syncAppPolicy() } } }
     }
 
-    private val frameListener = EngineBridge.FrameListener { frameAtMs, jpeg ->
-        if (!running || wsSessions.none { !it.wantsH264 }) return@FrameListener
-        val assistLive = assistDisplayActive
-        if (!assistLive && !policyIsCurrent()) {
+    private val frameListener = EngineBridge.FrameListener { frameAtMs, jpeg, isAssistFrame ->
+        if (!running || wsSessions.none { !it.wantsH264 && it.assistMode == isAssistFrame }) return@FrameListener
+        if (isAssistFrame) {
+            if (!assistDisplayActive) return@FrameListener
+        } else if (!policyIsCurrent()) {
             ensurePolicyCurrentAsync()
             return@FrameListener
         }
@@ -161,22 +162,23 @@ class RemoteHttpServer(
         ByteBuffer.wrap(packet, 1, 8).putLong(frameAtMs)
         System.arraycopy(jpeg, 0, packet, 9, jpeg.size)
         wsSessions.forEach { session ->
-            if (!session.wantsH264 && session.assistMode == assistLive) session.offerJpeg(packet)
+            if (!session.wantsH264 && session.assistMode == isAssistFrame) session.offerJpeg(packet)
         }
     }
 
-    private val h264Listener = EngineBridge.H264Listener { streamId, ptsUs, flags, data ->
-        if (!running || wsSessions.none { it.wantsH264 }) return@H264Listener
-        val assistLive = assistDisplayActive
-        if (!assistLive && !policyIsCurrent()) {
+    private val h264Listener = EngineBridge.H264Listener { streamId, ptsUs, flags, data, isAssistFrame ->
+        if (!running || wsSessions.none { it.wantsH264 && it.assistMode == isAssistFrame }) return@H264Listener
+        if (isAssistFrame) {
+            if (!assistDisplayActive) return@H264Listener
+        } else if (!policyIsCurrent()) {
             ensurePolicyCurrentAsync()
             return@H264Listener
         }
         val isKey = (flags and 1) != 0
         var wsPacket: ByteArray? = null
-        val homeShown = !assistLive && VirtualHomeState.visible
+        val homeShown = !isAssistFrame && VirtualHomeState.visible
         wsSessions.forEach { session ->
-            if (session.assistMode != assistLive || !session.canUseSession() || !session.wantsH264 ||
+            if (session.assistMode != isAssistFrame || !session.canUseSession() || !session.wantsH264 ||
                 (homeShown && session.localHome)
             ) return@forEach
             val link = session.rtc
@@ -787,16 +789,17 @@ class RemoteHttpServer(
 
     private fun stopAssistDisplay() = synchronized(displayLock) {
         if (!assistDisplayActive) return@synchronized
-        assistDisplayActive = false
         runCatching { bridge.call("assist_stop") }
+        assistDisplayActive = false
     }
 
     private val revocationListener = TrustStore.RevocationListener { revokedId ->
+        assist?.onDeviceRevoked(revokedId)
         endSessions(wsSessions.filter { revokedId == null || it.deviceId == revokedId }, 4001, "revoked")
     }
 
     private val lockListener: () -> Unit = {
-        endSessions(wsSessions.toList(), CLOSE_LOCKED, "locked")
+        endSessions(wsSessions.filter { !it.assistMode }, CLOSE_LOCKED, "locked")
     }
 
     private fun endSessions(victims: List<WsSession>, code: Int, reason: String) {
@@ -830,7 +833,7 @@ class RemoteHttpServer(
         cachedApps = null
         val previous = appliedPackages
         if (previous != null && !appPolicy.allowedPackages().containsAll(previous)) {
-            endSessions(wsSessions.toList(), CLOSE_LOCKED, "locked")
+            endSessions(wsSessions.filter { !it.assistMode }, CLOSE_LOCKED, "locked")
         }
         runCatching { workers.execute { synchronized(displayLock) { if (running) syncAppPolicy() }; syncAudioConfig() } }
         announceAppsChanged()
@@ -1172,7 +1175,9 @@ class RemoteHttpServer(
             val result = if (isAssistInvite) {
                 manager.invitations.submitAssist(id, peer, payload.optString("nonce"), info,
                     PairingRegistry.Via.of(payload.optString("via"))) { dev, peerKey ->
-                    val guest = requireNotNull(assist).approveTemporaryGuest(dev, peerKey)
+                    val unlocked = AssistCoordinator.isScreenUnlocked(context)
+                    val guest = requireNotNull(assist).approveTemporaryGuest(dev, peerKey, screenUnlocked = unlocked)
+                        ?: return@submitAssist null
                     Triple(guest.token, guest.grant, guest.permission.wire)
                 }
             } else {
@@ -1183,6 +1188,9 @@ class RemoteHttpServer(
                 TailcatInvitations.ResultKind.WAITING -> json(200, JSONObject().put("state", "waiting"))
                 TailcatInvitations.ResultKind.PAIRED -> {
                     manager.syncAllowedControllers()
+                    if (result.assist) {
+                        manager.cancelPairingInvitation(keepReceipt = true)
+                    }
                     val reply = putPhoneIdentity(JSONObject().put("state", "paired")
                         .put("token", result.token).put("connection", available))
                     if (result.assist) {
@@ -1436,7 +1444,13 @@ class RemoteHttpServer(
                                 session.closeWithCode(CLOSE_ASSIST_ENDED, "ended")
                                 break
                             }
-                            if (!assist.isTemporaryGuest(device.id)) trust.touch(device.id)
+                            if (!assist.isTemporaryGuest(device.id)) {
+                                if (!trust.accepts(token)) {
+                                    session.closeWithCode(4001, "revoked")
+                                    break
+                                }
+                                trust.touch(device.id)
+                            }
                         } else {
                             if (!trust.accepts(token)) {
                                 session.closeWithCode(4001, "revoked")
@@ -1493,6 +1507,10 @@ class RemoteHttpServer(
         if (session.assistMode) {
             if (assist?.verifyGrant(session.deviceId, session.assistGrant) == null) {
                 connection.closeWithCode(CLOSE_ASSIST_ENDED, "ended")
+                return
+            }
+            if (!assist.isTemporaryGuest(session.deviceId) && !trust.accepts(token)) {
+                connection.closeWithCode(4001, "revoked")
                 return
             }
         } else if (!lock.isActive(session.deviceId, session.unlockGrant)) {
@@ -1574,7 +1592,8 @@ class RemoteHttpServer(
                 onControl = { text ->
                     if (session.rtcAttempt === attempt && session.canUseSession()) {
                         val ok = if (session.assistMode) {
-                            assist?.verifyGrant(session.deviceId, session.assistGrant) != null
+                            assist?.verifyGrant(session.deviceId, session.assistGrant) != null &&
+                                (assist.isTemporaryGuest(session.deviceId) || trust.accepts(session.token))
                         } else {
                             trust.accepts(session.token)
                         }
@@ -2035,7 +2054,11 @@ class RemoteHttpServer(
         val session = synchronized(sessionLock) {
             wsSessions.firstOrNull { it.id == sessionId && !it.closed }?.also { it.stopTraffic() }
         } ?: return
-        lock.endGrants(session.deviceId)
+        if (session.assistMode) {
+            assist?.endSession(AssistCoordinator.EndReason.OWNER)
+        } else {
+            lock.endGrants(session.deviceId)
+        }
         session.closeWithCode(CLOSE_ENDED_BY_PHONE, "ended_by_phone")
         runCatching { workers.execute {
             syncStreamConfig(null)
@@ -2536,7 +2559,7 @@ class RemoteHttpServer(
         return when (request.path) {
             "/api/assist/request" -> {
                 if (coordinator.isTemporaryGuest(device.id)) return json(403, JSONObject().put("error", "not_authorized"))
-                val name = body.optString("deviceName").ifBlank { device.name }
+                val name = device.name
                 val permission = AssistCoordinator.Permission.of(body.optString("permission"))
                 val unlocked = AssistCoordinator.isScreenUnlocked(context)
                 when (val res = coordinator.submitControllerRequest(device.id, name, permission, unlocked)) {
@@ -2571,7 +2594,7 @@ class RemoteHttpServer(
             "/api/assist/offer/accept" -> {
                 if (coordinator.isTemporaryGuest(device.id)) return json(403, JSONObject().put("error", "not_authorized"))
                 val offerId = body.optString("offerId")
-                val name = body.optString("deviceName").ifBlank { device.name }
+                val name = device.name
                 val unlocked = AssistCoordinator.isScreenUnlocked(context)
                 when (val res = coordinator.controllerAcceptOffer(offerId, device.id, name, unlocked)) {
                     is AssistCoordinator.SubmitResult.Pending -> json(

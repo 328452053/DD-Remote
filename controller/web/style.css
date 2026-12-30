@@ -291,7 +291,7 @@ button{cursor:pointer}
 #settings .sgroup{margin-top:var(--settings-gap)}
 #settings .sgroup:first-child{margin-top:0}
 
-.task-switcher{background:rgba(245,246,248,.92);background:color-mix(in srgb,var(--canvas) 84%,transparent);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);padding-bottom:0}
+.task-switcher{background:rgba(242,242,247,.92);background:color-mix(in srgb,var(--canvas) 84%,transparent);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);padding-bottom:0}
 .task-track{--task-width:min(76vw,460px,calc(var(--task-aspect,.45) * min(460px,var(--viewport-height) - 196px)));
   flex:1 1 auto;min-height:0;display:flex;align-items:flex-end;gap:16px;overflow:auto hidden;
   padding:12px max(12px,calc((100% - var(--task-width))/2)) 20px;
@@ -337,7 +337,7 @@ button{cursor:pointer}
 /* ---- lock: the picture is hidden behind a frosted sheet and nothing reaches the device until unlocked ---- */
 .screen-lock{position:absolute;inset:0;z-index:9;display:grid;place-items:center;
   padding:calc(20px + var(--safe-top)) calc(20px + var(--safe-right)) calc(20px + var(--safe-bottom)) calc(20px + var(--safe-left));
-  background:rgba(245,246,248,.82);background:color-mix(in srgb,var(--canvas) 62%,transparent);backdrop-filter:blur(34px) saturate(1.1);-webkit-backdrop-filter:blur(34px) saturate(1.1);
+  background:rgba(242,242,247,.82);background:color-mix(in srgb,var(--canvas) 62%,transparent);backdrop-filter:blur(34px) saturate(1.1);-webkit-backdrop-filter:blur(34px) saturate(1.1);
   animation:fade-in .18s ease-out}
 .screen-lock-card{display:flex;flex-direction:column;align-items:center;text-align:center;width:min(300px,100%)}
 .screen-lock-icon{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;margin-bottom:14px;
@@ -578,7 +578,7 @@ button{cursor:pointer}
 /* ---- what the screen says without a picture ---- */
 .link{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:28px;text-align:center;
   background:var(--canvas);color:var(--ink);z-index:2}
-.link.over{background:rgba(245,246,248,.86);background:color-mix(in srgb,var(--canvas) 76%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.link.over{background:rgba(242,242,247,.86);background:color-mix(in srgb,var(--canvas) 76%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .link .spinner,.link-icon{margin-bottom:8px}
 .link-icon{width:42px;height:42px;border-radius:12px}
 .link-icon svg{width:19px;height:19px}

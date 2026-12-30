@@ -95,6 +95,9 @@ class RemoteService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     logStandbyRestrictions()
                     app.assist.onScreenLocked()
+                    if (app.accountless.invitations.view.value.assist) {
+                        app.accountless.cancelPairingInvitation()
+                    }
                     "screen_locked"
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> "screen_unlocked"

@@ -65,8 +65,7 @@ final class PhysicalDisplayController {
     private static final int STREAM_JPEG_QUALITY = 72;
     static final int MAX_POINTERS = 10;
 
-    private static final String CONSENT_ACTIVITY_SHORT = "com.ybblab.ddremote/.AssistConsentActivity";
-    private static final String CONSENT_ACTIVITY_FULL = "com.ybblab.ddremote/com.ybblab.ddremote.AssistConsentActivity";
+    private static final String HOST_PACKAGE_PREFIX = "com.ybblab.ddremote/";
 
     interface Listener {
         void onFrame(long frameAtMs, byte[] jpeg);
@@ -220,10 +219,10 @@ final class PhysicalDisplayController {
         }
     }
 
-    void noteOwnerTouch() {
+    void noteOwnerTouch(boolean hardware) {
         long now = SystemClock.uptimeMillis();
-        // Ignore echoes from our own injected remote input events.
-        if (injectingRemote || now - lastRemoteInjectUptimeMs < 250L) return;
+        // Ignore echoes from our own injected remote input events unless confirmed as hardware input.
+        if (!hardware && (injectingRemote || now - lastRemoteInjectUptimeMs < 250L)) return;
         ownerTouchUntilUptimeMs = now + OWNER_TOUCH_PRIORITY_MS;
         synchronized (inputLock) {
             resetStuckPointerLocked();
@@ -713,8 +712,7 @@ final class PhysicalDisplayController {
 
     static boolean isProtectedComponent(String component) {
         if (component == null || component.isEmpty()) return false;
-        return CONSENT_ACTIVITY_SHORT.equals(component)
-                || CONSENT_ACTIVITY_FULL.equals(component)
+        return component.startsWith(HOST_PACKAGE_PREFIX)
                 || component.endsWith("/.AssistConsentActivity")
                 || component.endsWith(".AssistConsentActivity");
     }
