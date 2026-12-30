@@ -8,6 +8,15 @@
 All notable changes to DD-Remote are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0]
+
+- Added Remote Assist mode alongside virtual-screen Remote Control, supporting initiation from either side and one-time accountless invitations for helping on the phone's real screen.
+- Every assist session requires fresh on-device approval (zero frames beforehand) with view-only mode, instant pause, owner-touch priority, auto-end on lock, permission-free Dynamic Island and edge glow indicators, and separate assist logs.
+- Protects the host app during assist sessions, strictly isolates physical and virtual video streams, and immediately clears grants on screen lock or device revocation.
+- Refined UI and workflows across all platforms: added custom device nicknames, inline Control/Assist selection, a bottom-bar Home button, and unified visual styling.
+
+When upgrading from 0.4.2, update both the host and controller apps. The iPhone/iPad IPA requires self-signing. Self-signed Windows and macOS installers may trigger system warnings, and the macOS package is not notarized by Apple.
+
 ## [0.4.2]
 
 - The controller now tries to switch back to a direct LAN connection when both devices rejoin the same Wi-Fi network. If a paired wireless debugging connection drops, the host tries to reconnect and tells you when to connect to Wi-Fi, turn on wireless debugging, or pair again.
