@@ -79,11 +79,11 @@ class RemoteHttpServer(
 
     private class CachedAsset(val raw: ByteArray, val gzip: ByteArray, val etag: String)
 
-    private fun policyIsCurrent() = appliedPackages == appPolicy.allowedPackages()
+    private fun policyIsCurrent() = appliedPackages == appPolicy.allowedAppKeys()
 
     /** Called under displayLock so concurrent requests cannot install an older allowlist afterward. */
     private fun syncAppPolicy(): Boolean {
-        val packages = appPolicy.allowedPackages()
+        val packages = appPolicy.allowedAppKeys()
         if (packages == appliedPackages) return true
         val response = runCatching {
             bridge.call(JSONObject().put("op", "app_policy").put("packages", JSONArray(packages))).json
@@ -268,8 +268,11 @@ class RemoteHttpServer(
 
     private fun filterEngineStatus(status: JSONObject) {
         val component = ComponentName.unflattenFromString(status.optString("topComponent")) ?: return
-        if (component.className != VirtualHomeActivity::class.java.name && !appPolicy.isPackageAllowed(component.packageName)) {
+        val topUser = status.optInt("topUserId", hostUserId())
+        val isHome = topUser == hostUserId() && component.className == VirtualHomeActivity::class.java.name
+        if (!isHome && !appPolicy.isAppAllowed(component.packageName, topUser)) {
             status.remove("topComponent")
+            status.remove("topUserId")
         }
     }
 
@@ -832,7 +835,7 @@ class RemoteHttpServer(
     private val policyListener = AppPolicyStore.PolicyListener {
         cachedApps = null
         val previous = appliedPackages
-        if (previous != null && !appPolicy.allowedPackages().containsAll(previous)) {
+        if (previous != null && !appPolicy.allowedAppKeys().containsAll(previous)) {
             endSessions(wsSessions.filter { !it.assistMode }, CLOSE_LOCKED, "locked")
         }
         runCatching { workers.execute { synchronized(displayLock) { if (running) syncAppPolicy() }; syncAudioConfig() } }
@@ -866,9 +869,9 @@ class RemoteHttpServer(
         if (!visible && wsSessions.any { it.localHome }) requestKeyFrame()
     }
 
-    private val keyboardListener = RemoteInputMethod.ShowListener { displayId, packageName ->
+    private val keyboardListener = RemoteInputMethod.ShowListener { displayId, uid, packageName ->
         if (!running || engineRecovering.get() || !displayActive || activeDisplayId != displayId ||
-            !policyIsCurrent() || packageName !in appPolicy.allowedPackages()
+            !policyIsCurrent() || !appPolicy.isAppAllowed(packageName, userIdOfUid(uid))
         ) return@ShowListener
         wsSessions.forEach { session ->
             if (session.canUseSession()) session.sendReliable("""{"type":"keyboard_requested"}""")
@@ -1989,7 +1992,8 @@ class RemoteHttpServer(
             .getOrElse { JSONObject().put("type", "error").put("error", "engine_unavailable") }
         "launch" -> {
             val component = msg.optString("component")
-            val reply = if (!allowedComponents().contains(component)) {
+            val user = msg.optInt("user", hostUserId())
+            val reply = if (!allowedTargets().contains(component to user)) {
                 JSONObject().put("ok", false).put("error", "app_not_allowed")
             } else if (!ensureDisplayReady()) {
                 val permanent = displayStartFailure()?.takeIf { it.permanent }
@@ -2001,7 +2005,7 @@ class RemoteHttpServer(
                 }
             } else {
                 runCatching {
-                    bridge.call(JSONObject().put("op", "launch").put("component", component)).json
+                    bridge.call(JSONObject().put("op", "launch").put("component", component).put("user", user)).json
                         .also(::filterEngineStatus)
                 }.getOrElse {
                     android.util.Log.w("DDRemote", "Remote app launch failed at activity: ${it.javaClass.simpleName}")
@@ -2465,18 +2469,22 @@ class RemoteHttpServer(
             request.method == "POST" && request.path == "/api/tasks/close" -> {
                 val body = bodyJson(request)
                 val component = body.getString("component")
-                require(component in allowedComponents())
-                val result = closeTask(body.getInt("id"), component)
+                val user = body.optInt("user", hostUserId())
+                require((component to user) in allowedTargets())
+                val result = closeTask(body.getInt("id"), component, user)
                 json(if (result.optBoolean("ok")) 200 else 409, result)
             }
             request.method == "POST" && request.path == "/api/tasks/close-all" -> closeAllRemoteTasks(requireNotNull(session))
             request.method == "POST" && request.path == "/api/tasks/open" -> {
                 val body = bodyJson(request)
                 val component = body.getString("component")
-                require(component in allowedComponents())
+                val user = body.optInt("user", hostUserId())
+                require((component to user) in allowedTargets())
                 ensureDisplayOrUnavailable(launchHome = false)?.let { return it }
                 if (!requireNotNull(session).canUseSession()) return sessionEnded(session)
-                val result = bridge.call(JSONObject().put("op", "open_task").put("id", body.getInt("id")).put("component", component)).json
+                val result = bridge.call(
+                    JSONObject().put("op", "open_task").put("id", body.getInt("id")).put("component", component).put("user", user),
+                ).json
                 if (result.optBoolean("ok")) onAppOpening()
                 json(if (result.optBoolean("ok")) 200 else 409, result)
             }
@@ -2517,11 +2525,16 @@ class RemoteHttpServer(
                 else Response(200, "image/jpeg", thumb, mapOf("Cache-Control" to "private, max-age=86400"))
             }
             request.method == "GET" && request.path.startsWith("/api/icon/") -> {
-                val pkg = request.path.removePrefix("/api/icon/")
-                if (!pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) || !appPolicy.isPackageAllowed(pkg)) {
+                val raw = request.path.removePrefix("/api/icon/")
+                val slash = raw.indexOf('/')
+                val pkg = if (slash >= 0) raw.substring(0, slash) else raw
+                val userId = if (slash >= 0) raw.substring(slash + 1).toIntOrNull() else hostUserId()
+                if (userId == null || userId < 0 || !pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) ||
+                    !appPolicy.isAppAllowed(pkg, userId)
+                ) {
                     json(404, JSONObject().put("error", "not_found"))
                 } else {
-                    val png = packageIconPng(pkg)
+                    val png = packageIconPng(pkg, userId)
                     if (png == null) json(404, JSONObject().put("error", "not_found"))
                     else Response(200, "image/png", png, mapOf("Cache-Control" to "private, max-age=3600"))
                 }
@@ -2530,11 +2543,13 @@ class RemoteHttpServer(
                 if (assistDisplayActive || assist?.currentActive() != null) {
                     return json(409, JSONObject().put("error", "assist_active"))
                 }
-                val component = bodyJson(request).getString("component")
-                require(allowedComponents().contains(component))
+                val body = bodyJson(request)
+                val component = body.getString("component")
+                val user = body.optInt("user", hostUserId())
+                require(allowedTargets().contains(component to user))
                 ensureDisplayOrUnavailable()?.let { return it }
                 if (!requireNotNull(session).canUseSession()) return sessionEnded(session)
-                engine(JSONObject().put("op", "launch").put("component", component), device, component).also {
+                engine(JSONObject().put("op", "launch").put("component", component).put("user", user), device, component).also {
                     if (it.status == 200) onAppOpening()
                 }
             }
@@ -2660,16 +2675,24 @@ class RemoteHttpServer(
         else -> sessionUnavailable()
     }
 
-    private fun allowedComponents(): Set<String> {
+    private fun allowedTargets(): Set<Pair<String, Int>> {
+        val hostUser = hostUserId()
         val allowed = context.packageManager.hostLauncherActivities()
             .filter {
                 it.activityInfo.packageName != context.packageName &&
-                    appPolicy.isPackageAllowed(it.activityInfo.packageName)
+                    appPolicy.isAppAllowed(it.activityInfo.packageName, hostUser)
             }
-            .map { ComponentName(it.activityInfo.packageName, it.activityInfo.name).flattenToString() }
+            .map { ComponentName(it.activityInfo.packageName, it.activityInfo.name).flattenToString() to hostUser }
             .toMutableSet()
-        if (appPolicy.isPackageAllowed(context.packageName)) {
-            context.selfTestComponent()?.let { allowed.add(it.flattenToString()) }
+        bridge.profileSnapshot().apps.forEach { secondary ->
+            if (secondary.packageName != context.packageName &&
+                appPolicy.isAppAllowed(secondary.packageName, secondary.userId)
+            ) {
+                allowed.add(secondary.component to secondary.userId)
+            }
+        }
+        if (appPolicy.isAppAllowed(context.packageName, hostUser)) {
+            context.selfTestComponent()?.let { allowed.add(it.flattenToString() to hostUser) }
         }
         return allowed
     }
@@ -2677,41 +2700,52 @@ class RemoteHttpServer(
     private fun remoteTasks(): Response {
         val status = bridge.call("tasks").json
         if (!status.optBoolean("ok")) return json(409, status)
+        val hostUser = hostUserId()
         val apps = apps()
-        val names = (0 until apps.length()).associate { index ->
+        val appMeta = HashMap<Pair<String, Int>, JSONObject>()
+        for (index in 0 until apps.length()) {
             val app = apps.getJSONObject(index)
-            app.getString("component") to app.getString("name")
+            appMeta[app.getString("component") to app.optInt("user", hostUser)] = app
         }
         val tasks = status.getJSONArray("tasks")
         val visible = JSONArray()
         for (i in 0 until tasks.length()) {
             val task = tasks.getJSONObject(i)
             val component = task.getString("component")
-            val name = names[component] ?: continue
-            visible.put(task.put("name", name).put("icon", taskIcon(component)))
+            val user = task.optInt("user", hostUser)
+            val meta = appMeta[component to user] ?: continue
+            val kind = ProfileKind.of(meta.optString("profile", ProfileKind.MAIN.wire))
+            visible.put(
+                task.put("name", meta.getString("name"))
+                    .put("profile", kind.wire)
+                    .put("profileLabel", meta.optString("profileLabel"))
+                    .put("icon", taskIcon(component, kind)),
+            )
         }
         return json(200, JSONObject().put("tasks", visible))
     }
 
-    private fun closeTask(id: Int, component: String): JSONObject = bridge.call(
-        JSONObject().put("op", "close_task").put("id", id).put("component", component),
+    private fun closeTask(id: Int, component: String, user: Int): JSONObject = bridge.call(
+        JSONObject().put("op", "close_task").put("id", id).put("component", component).put("user", user),
     ).json
 
     private fun closeAllRemoteTasks(session: WsSession): Response {
         val status = bridge.call("tasks").json
         if (!status.optBoolean("ok")) return json(409, status)
-        val allowed = allowedComponents()
+        val hostUser = hostUserId()
+        val allowed = allowedTargets()
         val tasks = status.getJSONArray("tasks")
         val closed = JSONArray()
         var failed = 0
         for (i in 0 until tasks.length()) {
             val task = tasks.getJSONObject(i)
             val component = task.getString("component")
-            if (component !in allowed) continue
+            val user = task.optInt("user", hostUser)
+            if ((component to user) !in allowed) continue
             if (!session.canUseSession()) return sessionEnded(session)
-            // The engine rechecks the ID, component and display for every removal.
+            // The engine rechecks the ID, component, user and display for every removal.
             val id = task.getInt("id")
-            if (closeTask(id, component).optBoolean("ok")) {
+            if (closeTask(id, component, user).optBoolean("ok")) {
                 closed.put(id)
             } else {
                 failed++
@@ -2720,12 +2754,10 @@ class RemoteHttpServer(
         return json(200, JSONObject().put("closed", closed).put("failed", failed))
     }
 
-    private fun taskIcon(component: String): String? = runCatching {
+    private fun taskIcon(component: String, kind: ProfileKind = ProfileKind.MAIN): String? = runCatching {
         val icon = context.packageManager.getActivityIcon(requireNotNull(ComponentName.unflattenFromString(component)))
-        val image = android.graphics.Bitmap.createBitmap(72, 72, android.graphics.Bitmap.Config.ARGB_8888)
+        val image = renderProfileIconBitmap(icon, kind, 72) ?: return@runCatching null
         try {
-            icon.setBounds(0, 0, image.width, image.height)
-            icon.draw(android.graphics.Canvas(image))
             val bytes = java.io.ByteArrayOutputStream()
             check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes))
             java.util.Base64.getEncoder().encodeToString(bytes.toByteArray())
@@ -2734,14 +2766,16 @@ class RemoteHttpServer(
         }
     }.getOrNull()
 
-    private fun packageIconPng(packageName: String): ByteArray? {
-        appIconCache[packageName]?.let { return it }
+    private fun packageIconPng(packageName: String, userId: Int): ByteArray? {
+        val hostUser = hostUserId()
+        val kind = if (userId == hostUser) ProfileKind.MAIN
+        else bridge.profileSnapshot().profileOf(userId)?.kind ?: ProfileKind.CLONE
+        val cacheKey = if (kind == ProfileKind.MAIN) packageName else "$packageName@${kind.wire}"
+        appIconCache[cacheKey]?.let { return it }
         val bytes = runCatching {
             val icon = context.packageManager.getApplicationIcon(packageName)
-            val image = android.graphics.Bitmap.createBitmap(72, 72, android.graphics.Bitmap.Config.ARGB_8888)
+            val image = renderProfileIconBitmap(icon, kind, 72) ?: return@runCatching null
             try {
-                icon.setBounds(0, 0, image.width, image.height)
-                icon.draw(android.graphics.Canvas(image))
                 val out = java.io.ByteArrayOutputStream()
                 check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
                 out.toByteArray()
@@ -2750,43 +2784,111 @@ class RemoteHttpServer(
             }
         }.getOrNull() ?: return null
         if (appIconCache.size >= 400) appIconCache.clear()
-        appIconCache[packageName] = bytes
+        appIconCache[cacheKey] = bytes
         return bytes
     }
 
-    private data class CachedApps(val packages: Set<String>, val locale: java.util.Locale, val payload: String)
+    private data class CachedApps(
+        val keys: Set<String>,
+        val locale: java.util.Locale,
+        val secondarySig: String,
+        val payload: String,
+    )
     @Volatile private var cachedApps: CachedApps? = null
 
+    private data class AppItem(
+        val name: String,
+        val component: String,
+        val pkg: String,
+        val user: Int,
+        val profile: ProfileKind,
+        val profileLabel: String,
+    )
+
     private fun apps(): JSONArray {
-        val allowed = appPolicy.allowedPackages()
+        val hostUser = hostUserId()
+        val allowed = appPolicy.allowedAppKeys()
         val locale = java.util.Locale.getDefault()
-        cachedApps?.takeIf { it.packages == allowed && it.locale == locale }?.let {
+        val snapshot = bridge.profileSnapshot()
+        val secondaryAllowed = snapshot.apps.filter {
+            it.packageName != context.packageName && appPolicy.isAppAllowed(it.packageName, it.userId)
+        }
+        val secondarySig = secondaryAllowed.joinToString(",") { "${it.component}@${it.userId}" } +
+            "|" + snapshot.profiles.joinToString(",") { "${it.id}:${it.kind.wire}:${it.name}" }
+        cachedApps?.takeIf { it.keys == allowed && it.locale == locale && it.secondarySig == secondarySig }?.let {
             return JSONArray(it.payload)
         }
         val pm = context.packageManager
         val items = pm.hostLauncherActivities()
             .filter {
                 it.activityInfo.packageName != context.packageName &&
-                    allowed.contains(it.activityInfo.packageName)
+                    appPolicy.isAppAllowed(it.activityInfo.packageName, hostUser)
             }
-            .map { Pair(it.loadLabel(pm).toString(), ComponentName(it.activityInfo.packageName, it.activityInfo.name).flattenToString()) }
-            .distinctBy { it.second }
-            .sortedWith(compareBy(java.text.Collator.getInstance(locale)) { it.first })
+            .map {
+                AppItem(
+                    name = it.loadLabel(pm).toString(),
+                    component = ComponentName(it.activityInfo.packageName, it.activityInfo.name).flattenToString(),
+                    pkg = it.activityInfo.packageName,
+                    user = hostUser,
+                    profile = ProfileKind.MAIN,
+                    profileLabel = "",
+                )
+            }
             .toMutableList()
-        if (allowed.contains(context.packageName)) {
+        secondaryAllowed.forEach { secondary ->
+            val profile = snapshot.profileOf(secondary.userId)
+            val kind = profile?.kind ?: ProfileKind.CLONE
+            val label = runCatching { pm.getApplicationInfo(secondary.packageName, 0).loadLabel(pm).toString() }
+                .getOrDefault(secondary.packageName)
+            items.add(
+                AppItem(
+                    name = label,
+                    component = secondary.component,
+                    pkg = secondary.packageName,
+                    user = secondary.userId,
+                    profile = kind,
+                    profileLabel = context.profileBadgeLabel(profile, snapshot.profiles),
+                ),
+            )
+        }
+        if (appPolicy.isAppAllowed(context.packageName, hostUser)) {
             context.selfTestComponent()?.let {
-                items.add(Pair(context.getString(R.string.self_test), it.flattenToString()))
+                items.add(
+                    AppItem(
+                        name = context.getString(R.string.self_test),
+                        component = it.flattenToString(),
+                        pkg = context.packageName,
+                        user = hostUser,
+                        profile = ProfileKind.MAIN,
+                        profileLabel = "",
+                    ),
+                )
             }
         }
+        val collator = java.text.Collator.getInstance(locale)
+        val sorted = items
+            .distinctBy { "${it.component}@${it.user}" }
+            .sortedWith(Comparator { a, b ->
+                val cmp = collator.compare(a.name, b.name)
+                if (cmp != 0) cmp else a.user.compareTo(b.user)
+            })
         // "v" changes when the app is updated, so a controller can keep icons until then.
         return JSONArray().apply {
-            items.forEach { (name, component) ->
-                val pkg = component.substringBefore('/')
-                val version = runCatching { pm.getPackageInfo(pkg, 0).lastUpdateTime }.getOrDefault(0L)
-                put(JSONObject().put("name", name).put("component", component).put("pkg", pkg).put("v", version))
+            sorted.forEach { item ->
+                val version = runCatching { pm.getPackageInfo(item.pkg, 0).lastUpdateTime }.getOrDefault(0L)
+                put(
+                    JSONObject()
+                        .put("name", item.name)
+                        .put("component", item.component)
+                        .put("pkg", item.pkg)
+                        .put("user", item.user)
+                        .put("profile", item.profile.wire)
+                        .put("profileLabel", item.profileLabel)
+                        .put("v", version),
+                )
             }
         }.also {
-            cachedApps = CachedApps(allowed, locale, it.toString())
+            cachedApps = CachedApps(allowed, locale, secondarySig, it.toString())
         }
     }
 

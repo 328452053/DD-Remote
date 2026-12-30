@@ -161,12 +161,31 @@ final class VirtualDisplayController {
     synchronized boolean setAllowedPackages(Set<String> packages) {
         boolean removed = !packages.containsAll(allowedPackages);
         allowedPackages = Set.copyOf(packages);
+        int engineUser = engineUserOrZero();
+        java.util.Set<Integer> profiles = new java.util.HashSet<>();
+        for (String key : allowedPackages) {
+            int user = ProfileLaunch.policyUser(key, engineUser);
+            if (user >= 0 && user != engineUser) profiles.add(user);
+        }
+        DisplayContentInspector.setAllowedProfiles(profiles);
         invalidateAllowedContentCache();
         if (removed) {
             releaseKeyboard();
             releaseDisplay();
         }
         return removed;
+    }
+
+    private static int engineUserOrZero() {
+        try {
+            return DisplayContentInspector.engineUserId();
+        } catch (ReflectiveOperationException ignored) {
+            return 0;
+        }
+    }
+
+    private boolean isPackageAllowed(String packageName, int user) {
+        return DisplayContentInspector.appPolicyAllows(packageName, user, engineUserOrZero(), allowedPackages);
     }
 
     private boolean allowedContent() {
@@ -183,8 +202,8 @@ final class VirtualDisplayController {
         return allowed;
     }
 
-    Set<String> audioPackages(ActivityManager manager) {
-        return DisplayContentInspector.audioPackages(manager, getDisplayId(), allowedPackages, HOME.getPackageName());
+    Set<DisplayContentInspector.AppUser> audioTargets(ActivityManager manager) {
+        return DisplayContentInspector.audioTargets(manager, getDisplayId(), allowedPackages, HOME.getPackageName());
     }
 
     private int width;
@@ -1067,17 +1086,19 @@ final class VirtualDisplayController {
     }
 
     /** Brings an app's task on the virtual display to the front; reopens the app if the task cannot be moved. */
-    boolean openTask(int taskId, ComponentName component) {
+    boolean openTask(int taskId, ComponentName component, int user) {
         int id = getDisplayId();
-        if (component == null || !allowedPackages.contains(component.getPackageName())) return fail("app_not_allowed");
+        if (component == null || user < 0 || !isPackageAllowed(component.getPackageName(), user)) {
+            return fail("app_not_allowed");
+        }
         if (!acceptsInteractiveDisplay(id)) return false;
         try {
-            if (DisplayContentInspector.openVirtualTask(id, taskId, component, HOME)) return true;
+            if (DisplayContentInspector.openVirtualTask(id, taskId, component, user, HOME)) return true;
         } catch (Throwable t) {
             Log.w(TAG, "could not move the task to the front", t);
         }
         try {
-            return launchActivity(component) == Launch.STARTED;
+            return launchActivity(component, user) == Launch.STARTED;
         } catch (Throwable t) {
             return fail(safeMessage(t));
         }
@@ -1090,13 +1111,15 @@ final class VirtualDisplayController {
     }
 
     boolean launchHome() throws Exception {
-        return launchActivity(HOME) == Launch.STARTED;
+        return launchActivity(HOME, engineUserOrZero()) == Launch.STARTED;
     }
 
     enum Launch { REJECTED, UNCONFIRMED, STARTED }
 
-    Launch launchActivity(ComponentName component) throws Exception {
-        if (!component.equals(HOME) && !allowedPackages.contains(component.getPackageName())) {
+    Launch launchActivity(ComponentName component, int user) throws Exception {
+        int engineUser = engineUserOrZero();
+        boolean isHome = user == engineUser && component.equals(HOME);
+        if (!isHome && !isPackageAllowed(component.getPackageName(), user)) {
             fail("app_not_allowed");
             return Launch.REJECTED;
         }
@@ -1107,16 +1130,10 @@ final class VirtualDisplayController {
         if (!prepareDisplay("launch", false)) {
             throw new IllegalStateException("virtual display is not interactive");
         }
-        boolean launcher = !HOME.getPackageName().equals(component.getPackageName());
-        if (launcher) {
-            // The launcher service needs a registered application thread. Let the
-            // host start the exact entry, then independently verify the result here.
-            IRemoteAppLauncher client = appLauncher;
-            if (client == null || !client.startMain(id, component.flattenToString())) {
-                fail("launch_activity_unavailable");
-                return Launch.REJECTED;
-            }
-        } else if (!startInternalActivity(id, component)) {
+        boolean launcher = !(user == engineUser && HOME.getPackageName().equals(component.getPackageName()));
+        // Launch explicit components via shell `am start --user <user> --display <id> -n <component>`.
+        // This supports secondary profiles directly and avoids profile choosers intercepting LauncherApps.
+        if (!startInternalActivity(id, component, user)) {
             return Launch.REJECTED;
         }
         invalidateAllowedContentCache();
@@ -1125,21 +1142,23 @@ final class VirtualDisplayController {
         // transition to finish and must not make the server release the display while it settles.
         if (!launcher) return Launch.STARTED;
         // An accepted start is not proof of the foreground profile or display.
+        String permPkg = permissionControllerPackage();
+        String expectedKey = ProfileLaunch.policyKey(component.getPackageName(), user, engineUser);
         long deadline = SystemClock.uptimeMillis() + 2500L;
         do {
             if (id != getDisplayId()) {
                 fail("virtual display unavailable");
                 return Launch.UNCONFIRMED;
             }
-            ComponentName top = DisplayContentInspector.allowedForeground(
-                    id, allowedPackages, HOME, permissionControllerPackage());
-            if (top != null && top.getPackageName().equals(permissionControllerPackage())) {
-                // Only accept an Android permission prompt backed by the requested app.
-                top = DisplayContentInspector.allowedForeground(
-                        id, Set.of(component.getPackageName()), HOME, permissionControllerPackage());
+            DisplayContentInspector.Foreground top = DisplayContentInspector.allowedForeground(
+                    id, allowedPackages, HOME, permPkg);
+            if (top != null && top.component.getPackageName().equals(permPkg)) {
+                // Only accept an Android permission prompt backed by the requested app + profile.
+                top = DisplayContentInspector.allowedForeground(id, Set.of(expectedKey), HOME, permPkg);
             }
-            if (top != null && launchReachedTarget(component.getPackageName(), top.getPackageName(),
-                    permissionControllerPackage())) {
+            if (top != null
+                    && launchReachedTarget(component.getPackageName(), top.component.getPackageName(), permPkg)
+                    && (top.userId == user || top.component.getPackageName().equals(permPkg))) {
                 invalidateAllowedContentCache();
                 return Launch.STARTED;
             }
@@ -1149,9 +1168,8 @@ final class VirtualDisplayController {
         return Launch.UNCONFIRMED;
     }
 
-    // The private desktop and test activity have no launcher entry.
-    private boolean startInternalActivity(int display, ComponentName component) throws Exception {
-        Process process = internalLaunchCommand(DisplayContentInspector.engineUserId(), display, component.flattenToString())
+    private boolean startInternalActivity(int display, ComponentName component, int user) throws Exception {
+        Process process = internalLaunchCommand(user, display, component.flattenToString())
                 .redirectErrorStream(true).start();
         if (!process.waitFor(8, TimeUnit.SECONDS)) {
             process.destroyForcibly();
@@ -1204,6 +1222,7 @@ final class VirtualDisplayController {
         b.putBoolean("querySucceeded", snap.querySucceeded);
         b.putInt("activityCount", snap.activityCount);
         b.putString("topComponent", snap.topComponent);
+        b.putInt("topUserId", snap.topUserId);
         b.putString("defaultTopComponent", snap.defaultTopComponent);
         b.putBoolean("leakedToDefaultDisplay", leakedToDefaultDisplay(snap, lastLaunchedComponent));
         b.putLong("frameAtMs", latestFrameAtMs);
@@ -1484,9 +1503,9 @@ final class VirtualDisplayController {
         backWatch.execute(() -> {
             SystemClock.sleep(BACK_SETTLE_MS);
             if (pictureMark() != before || inputSerial != serial || getDisplayId() != id) return;
-            ComponentName top = DisplayContentInspector.allowedForeground(
+            DisplayContentInspector.Foreground top = DisplayContentInspector.allowedForeground(
                     id, allowedPackages, HOME, permissionControllerPackage());
-            if (top == null || top.equals(HOME)) return;
+            if (top == null || (top.userId == engineUserOrZero() && top.component.equals(HOME))) return;
             try {
                 launchHome();
             } catch (Throwable t) {
@@ -1693,16 +1712,12 @@ final class VirtualDisplayController {
                     ? "virtual display is not interactive" : "virtual display unavailable");
         }
         if (targetDisplayId != getDisplayId()) return fail("virtual display unavailable");
-        ComponentName foreground = DisplayContentInspector.allowedForeground(
+        DisplayContentInspector.Foreground foreground = DisplayContentInspector.allowedForeground(
                 targetDisplayId, allowedPackages, HOME, permissionControllerPackage());
         if (foreground == null) return fail("app_not_allowed");
-        try {
-            inputPackage = foreground.getPackageName();
-            inputUid = resolveContext().getPackageManager().getPackageUid(inputPackage, 0);
-            return inputUid >= 0;
-        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
-            return fail("app_not_allowed");
-        }
+        inputPackage = foreground.component.getPackageName();
+        inputUid = ProfileLaunch.resolvePackageUid(resolveContext(), inputPackage, foreground.userId, engineUserOrZero());
+        return inputUid >= 0 || fail("app_not_allowed");
     }
 
     // An independent display can still render while global interactivity blocks input on a locked phone.

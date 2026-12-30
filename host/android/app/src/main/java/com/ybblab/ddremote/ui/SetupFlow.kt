@@ -606,8 +606,7 @@ fun ReadyScreen(onBack: () -> Unit, onOpenApps: () -> Unit, onDone: () -> Unit) 
 
 @Composable
 internal fun appsScope(app: RemoteApp): String =
-    if (app.appPolicy.allowsAll()) stringResource(R.string.ui_apps_all_count)
-    else app.appPolicy.allowedPackages().size.let {
+    app.appPolicy.allowedAppKeys().size.let {
         if (it == 0) stringResource(R.string.ui_apps_none) else pluralStringResource(R.plurals.ui_apps_count, it, it)
     }
 

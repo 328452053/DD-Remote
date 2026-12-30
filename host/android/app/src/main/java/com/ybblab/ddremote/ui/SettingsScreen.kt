@@ -4,18 +4,22 @@
 package com.ybblab.ddremote.ui
 
 import android.app.LocaleManager
+import android.content.ComponentName
 import android.content.Context
-import android.graphics.drawable.Drawable
+import android.graphics.Bitmap
 import android.os.LocaleList
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -26,21 +30,30 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ybblab.ddremote.AppProfile
 import com.ybblab.ddremote.LogDigest
 import com.ybblab.ddremote.PairingRegistry
+import com.ybblab.ddremote.ProfileKind
 import com.ybblab.ddremote.R
 import com.ybblab.ddremote.RemoteService
 import com.ybblab.ddremote.RemoteApp
+import com.ybblab.ddremote.appPolicyKey
 import com.ybblab.ddremote.hostLauncherActivities
+import com.ybblab.ddremote.hostUserId
+import com.ybblab.ddremote.profileDisplayName
+import com.ybblab.ddremote.profileSnapshot
+import com.ybblab.ddremote.renderProfileIconBitmap
 import com.ybblab.ddremote.tailnet.TailnetState
 import com.ybblab.ddremote.ui.icons.RemoteIcons
 import com.ybblab.ddremote.ui.theme.AppShapes
@@ -595,53 +608,470 @@ private fun RenameDialog(current: String, onDone: (String?) -> Unit) {
     )
 }
 
-/** Which launcher apps controllers can see and open on the virtual screen: the ones ticked, or all of them. */
+private data class AllowedAppChoice(
+    val label: String,
+    val pkg: String,
+    val component: String,
+    val userId: Int,
+    val policyKey: String,
+    val profileKind: ProfileKind,
+    val profileLabel: String,
+    val icon: Bitmap?,
+)
+
+/**
+ * Explicit allowlist screen across the host profile and active secondary profiles (clones, work, private).
+ * Uses a restrained status summary under the title, a single top-bar "Select all / Clear all" tonal pill,
+ * cross-profile search, adaptive profile tabs, and stable entry-time grouping so toggling never jumps rows.
+ */
 @Composable
 fun AppsScreen(app: RemoteApp, onBack: () -> Unit) {
     val context = LocalContext.current
-    var allowed by remember { mutableStateOf(app.appPolicy.selectedPackages()) }
-    var allowAll by remember { mutableStateOf(app.appPolicy.allowsAll()) }
-    var apps by remember { mutableStateOf<List<Triple<String, String, Drawable?>>?>(null) }
+    val hostUser = remember { hostUserId() }
+    var allowed by remember { mutableStateOf(app.appPolicy.allowedAppKeys()) }
+    var entryAllowed by remember { mutableStateOf(app.appPolicy.allowedAppKeys()) }
+    var profiles by remember { mutableStateOf<List<AppProfile>>(emptyList()) }
+    var selectedUser by remember { mutableIntStateOf(hostUser) }
+    var search by remember { mutableStateOf("") }
+    var infoOpen by remember { mutableStateOf(false) }
+    var apps by remember { mutableStateOf<List<AllowedAppChoice>?>(null) }
+
     LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) {
+        val (loadedApps, loadedProfiles) = withContext(Dispatchers.IO) {
             val pm = context.packageManager
-            pm.hostLauncherActivities()
+            val snapshot = app.bridge.profileSnapshot()
+            val allProfiles = snapshot.profiles.ifEmpty {
+                listOf(AppProfile(hostUser, "", ProfileKind.MAIN, true))
+            }
+            val collator = java.text.Collator.getInstance()
+            val hostProfile = allProfiles.firstOrNull { it.id == hostUser }
+                ?: AppProfile(hostUser, "", ProfileKind.MAIN, true)
+            val hostLabel = context.profileDisplayName(hostProfile, allProfiles)
+            val hostApps = pm.hostLauncherActivities()
                 .filter { it.activityInfo.packageName != context.packageName }
-                .map { Triple(it.loadLabel(pm).toString(), it.activityInfo.packageName, runCatching { it.loadIcon(pm) }.getOrNull()) }
-                .distinctBy { it.second }
-                .sortedWith(compareBy(java.text.Collator.getInstance()) { it.first })
+                .distinctBy { it.activityInfo.packageName }
+                .map {
+                    val pkg = it.activityInfo.packageName
+                    val drawable = runCatching { it.loadIcon(pm) }.getOrNull()
+                    AllowedAppChoice(
+                        label = it.loadLabel(pm).toString(),
+                        pkg = pkg,
+                        component = ComponentName(pkg, it.activityInfo.name).flattenToString(),
+                        userId = hostUser,
+                        policyKey = appPolicyKey(pkg, hostUser, hostUser),
+                        profileKind = ProfileKind.MAIN,
+                        profileLabel = hostLabel,
+                        icon = renderProfileIconBitmap(drawable, ProfileKind.MAIN, 96),
+                    )
+                }
+            val secondaryApps = snapshot.apps
+                .filter { it.packageName != context.packageName }
+                .distinctBy { "${it.packageName}@${it.userId}" }
+                .map { secondary ->
+                    val profile = allProfiles.firstOrNull { it.id == secondary.userId }
+                        ?: AppProfile(secondary.userId, "", ProfileKind.CLONE, true)
+                    val label = runCatching { pm.getApplicationInfo(secondary.packageName, 0).loadLabel(pm).toString() }
+                        .getOrDefault(secondary.packageName)
+                    val baseIcon = runCatching { pm.getApplicationIcon(secondary.packageName) }.getOrNull()
+                    AllowedAppChoice(
+                        label = label,
+                        pkg = secondary.packageName,
+                        component = secondary.component,
+                        userId = secondary.userId,
+                        policyKey = appPolicyKey(secondary.packageName, secondary.userId, hostUser),
+                        profileKind = profile.kind,
+                        profileLabel = context.profileDisplayName(profile, allProfiles),
+                        icon = renderProfileIconBitmap(baseIcon, profile.kind, 96),
+                    )
+                }
+            val allChoices = (hostApps + secondaryApps).sortedWith(Comparator { a, b ->
+                val cmp = collator.compare(a.label, b.label)
+                if (cmp != 0) cmp else a.userId.compareTo(b.userId)
+            })
+            val usersWithApps = allChoices.map { it.userId }.toSet() + hostUser
+            val visibleProfiles = allProfiles
+                .filter { it.id == hostUser || (it.running && it.id in usersWithApps) }
+                .distinctBy { it.id }
+                .sortedWith(compareBy({ it.id != hostUser }, { it.id }))
+            allChoices to visibleProfiles
+        }
+        apps = loadedApps
+        profiles = loadedProfiles
+        if (loadedProfiles.none { it.id == selectedUser }) {
+            selectedUser = loadedProfiles.firstOrNull()?.id ?: hostUser
         }
     }
-    SubScreen(stringResource(R.string.ui_apps_row), onBack = onBack) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            item {
-                GroupTitle(
-                    stringResource(R.string.ui_apps_row),
-                    infoText = if (!allowAll) stringResource(R.string.ui_apps_note) else null,
-                )
-                Card {
-                    ListRow(stringResource(R.string.ui_apps_all), leading = { IconTile(RemoteIcons.Apps) }, onClick = {
-                        allowAll = !allowAll; app.appPolicy.setAllowAll(allowAll)
-                    }) {
-                        RemoteSwitch(allowAll) { allowAll = it; app.appPolicy.setAllowAll(it) }
+
+    val query = search.trim()
+    val allList = apps.orEmpty()
+    val scopeList = remember(allList, query, selectedUser) {
+        if (query.isNotEmpty()) {
+            allList.filter {
+                it.label.contains(query, ignoreCase = true) ||
+                    it.pkg.contains(query, ignoreCase = true) ||
+                    it.profileLabel.contains(query, ignoreCase = true)
+            }
+        } else {
+            allList.filter { it.userId == selectedUser }
+        }
+    }
+    val scopeOnCount = scopeList.count { it.policyKey in allowed }
+    val allInScopeOn = scopeList.isNotEmpty() && scopeOnCount == scopeList.size
+
+    fun updateAllowed(next: Set<String>) {
+        allowed = next
+        app.appPolicy.setAllowedAppKeys(next)
+    }
+
+    // Restrained single status summary directly under the headline.
+    val totalAllowedCount = allList.count { it.policyKey in allowed }
+    val extraSeparator = stringResource(R.string.ui_apps_summary_extra_sep)
+    val extraParts = profiles
+        .filter { it.id != hostUser }
+        .mapNotNull { profile ->
+            val count = allList.count { it.userId == profile.id && it.policyKey in allowed }
+            if (count > 0) stringResource(R.string.ui_apps_summary_extra_item, count, context.profileDisplayName(profile, profiles))
+            else null
+        }
+    val summaryText = when {
+        apps == null -> ""
+        totalAllowedCount == 0 -> stringResource(R.string.ui_apps_summary_none)
+        extraParts.isEmpty() -> pluralStringResource(R.plurals.ui_apps_summary_allowed, totalAllowedCount, totalAllowedCount)
+        else -> stringResource(
+            R.string.ui_apps_summary_with_extra,
+            pluralStringResource(R.plurals.ui_apps_summary_allowed, totalAllowedCount, totalAllowedCount),
+            extraParts.joinToString(extraSeparator),
+        )
+    }
+
+    SubScreen(
+        title = stringResource(R.string.ui_apps_row),
+        onBack = onBack,
+        actions = {
+            if (scopeList.isNotEmpty()) {
+                Surface(
+                    onClick = {
+                        val scopeKeys = scopeList.map { it.policyKey }.toSet()
+                        updateAllowed(if (allInScopeOn) allowed - scopeKeys else allowed + scopeKeys)
+                    },
+                    shape = CircleShape,
+                    color = Ink.fill,
+                    modifier = Modifier.padding(end = 12.dp),
+                ) {
+                    Text(
+                        text = stringResource(if (allInScopeOn) R.string.ui_apps_deselect_all else R.string.ui_apps_select_all),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = Ink.primary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
+        ) {
+            // Single restrained status line + collapsible info box.
+            item(key = "summary") {
+                Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (summaryText.isNotEmpty()) {
+                            StateDot(if (totalAllowedCount > 0) Ink.live else Ink.tertiary, size = 6.dp)
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = summaryText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        Surface(
+                            onClick = { infoOpen = !infoOpen },
+                            shape = CircleShape,
+                            color = if (infoOpen) Ink.fill else Color.Transparent,
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    RemoteIcons.Info,
+                                    contentDescription = stringResource(R.string.ui_apps_row),
+                                    tint = if (infoOpen) Ink.primary else Ink.tertiary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                    AnimatedVisibility(visible = infoOpen) {
+                        Surface(
+                            shape = AppShapes.Large,
+                            color = Ink.fill,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ui_apps_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.secondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            )
+                        }
                     }
                 }
-                if (allowAll) GroupFooter(stringResource(R.string.ui_apps_all_note), warning = true)
-                Spacer(Modifier.padding(top = 12.dp))
             }
-            val list = apps
-            if (list == null) item { CircularProgressIndicator(Modifier.padding(16.dp).size(20.dp), strokeWidth = 2.dp) }
-            else items(list, key = { it.second }) { (label, pkg, icon) ->
-                val on = allowAll || pkg in allowed
-                ListRow(label, leading = {
-                    val bitmap = remember(pkg) { icon?.toBitmap(96, 96)?.asImageBitmap() }
-                    if (bitmap != null) Image(bitmap, null, Modifier.size(36.dp)) else IconTile(RemoteIcons.Apps)
-                }, onClick = if (allowAll) null else ({
-                    allowed = if (on) allowed - pkg else allowed + pkg; app.appPolicy.setAllowedPackages(allowed)
-                })) {
-                    RemoteSwitch(on, enabled = !allowAll) { allowed = if (it) allowed + pkg else allowed - pkg; app.appPolicy.setAllowedPackages(allowed) }
+
+            // Quiet tonal search field.
+            item(key = "search") {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Ink.fill,
+                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            RemoteIcons.Search,
+                            contentDescription = null,
+                            tint = Ink.tertiary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (search.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.ui_apps_search_hint),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Ink.tertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = search,
+                                onValueChange = { search = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink.primary),
+                                cursorBrush = SolidColor(Ink.primary),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (search.isNotEmpty()) {
+                            Surface(
+                                onClick = { search = "" },
+                                shape = CircleShape,
+                                color = Ink.track,
+                                modifier = Modifier.size(20.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        RemoteIcons.Close,
+                                        contentDescription = stringResource(R.string.ui_apps_clear),
+                                        tint = Ink.secondary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            // Adaptive profile switcher: hidden for 1 profile, Segmented for 2-3, scrollable pills for 4+.
+            if (query.isEmpty() && profiles.size > 1) {
+                item(key = "profiles") {
+                    if (profiles.size <= 3) {
+                        val selectedIndex = profiles.indexOfFirst { it.id == selectedUser }.coerceAtLeast(0)
+                        Segmented(
+                            options = profiles.map { context.profileDisplayName(it, profiles) },
+                            selected = selectedIndex,
+                            onSelect = { idx ->
+                                selectedUser = profiles[idx].id
+                                entryAllowed = allowed
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            profiles.forEach { profile ->
+                                val chosen = profile.id == selectedUser
+                                Surface(
+                                    onClick = {
+                                        selectedUser = profile.id
+                                        entryAllowed = allowed
+                                    },
+                                    shape = CircleShape,
+                                    color = if (chosen) Ink.primary else Ink.fill,
+                                ) {
+                                    Text(
+                                        text = context.profileDisplayName(profile, profiles),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (chosen) MaterialTheme.colorScheme.surface else Ink.secondary,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+
+            if (apps == null) {
+                item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Ink.secondary)
+                    }
+                }
+            } else if (scopeList.isEmpty()) {
+                item(key = "empty") {
+                    Card {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = stringResource(R.string.ui_apps_no_match),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Ink.secondary,
+                            )
+                        }
+                    }
+                }
+            } else if (query.isNotEmpty()) {
+                val showSource = profiles.size > 1
+                item(key = "search_results") {
+                    GroupTitle(pluralStringResource(R.plurals.ui_apps_search_results, scopeList.size, scopeList.size))
+                    Card {
+                        scopeList.forEachIndexed { idx, choice ->
+                            if (idx > 0) InsetDivider(62.dp)
+                            AllowedAppRow(
+                                choice = choice,
+                                checked = choice.policyKey in allowed,
+                                showProfileSubtitle = showSource,
+                                onToggle = { on ->
+                                    updateAllowed(if (on) allowed + choice.policyKey else allowed - choice.policyKey)
+                                },
+                            )
+                        }
+                    }
+                }
+            } else {
+                val pinned = scopeList.filter { it.policyKey in entryAllowed }
+                val others = scopeList.filter { it.policyKey !in entryAllowed }
+                val showGroupClear = scopeOnCount > 0 && !allInScopeOn
+                val clearScope: () -> Unit = {
+                    val scopeKeys = scopeList.map { it.policyKey }.toSet()
+                    updateAllowed(allowed - scopeKeys)
+                }
+
+                if (pinned.isNotEmpty()) {
+                    item(key = "group_allowed") {
+                        GroupTitle(
+                            title = stringResource(R.string.ui_apps_group_allowed),
+                            trailing = {
+                                if (showGroupClear) {
+                                    Text(
+                                        text = stringResource(R.string.ui_apps_clear),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Ink.secondary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(onClick = clearScope)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            },
+                        )
+                        Card {
+                            pinned.forEachIndexed { idx, choice ->
+                                if (idx > 0) InsetDivider(62.dp)
+                                AllowedAppRow(
+                                    choice = choice,
+                                    checked = choice.policyKey in allowed,
+                                    showProfileSubtitle = false,
+                                    onToggle = { on ->
+                                        updateAllowed(if (on) allowed + choice.policyKey else allowed - choice.policyKey)
+                                    },
+                                )
+                            }
+                        }
+                        if (others.isNotEmpty()) Spacer(Modifier.height(16.dp))
+                    }
+                }
+
+                if (others.isNotEmpty()) {
+                    item(key = "group_others") {
+                        if (pinned.isNotEmpty() || showGroupClear) {
+                            GroupTitle(
+                                title = if (pinned.isNotEmpty()) stringResource(R.string.ui_apps_group_other) else "",
+                                trailing = {
+                                    if (pinned.isEmpty() && showGroupClear) {
+                                        Text(
+                                            text = stringResource(R.string.ui_apps_clear),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Ink.secondary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(onClick = clearScope)
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        Card {
+                            others.forEachIndexed { idx, choice ->
+                                if (idx > 0) InsetDivider(62.dp)
+                                AllowedAppRow(
+                                    choice = choice,
+                                    checked = choice.policyKey in allowed,
+                                    showProfileSubtitle = false,
+                                    onToggle = { on ->
+                                        updateAllowed(if (on) allowed + choice.policyKey else allowed - choice.policyKey)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AllowedAppRow(
+    choice: AllowedAppChoice,
+    checked: Boolean,
+    showProfileSubtitle: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    ListRow(
+        title = choice.label,
+        subtitle = if (showProfileSubtitle) choice.profileLabel else null,
+        leading = {
+            val imageBitmap = remember(choice.policyKey, choice.icon) { choice.icon?.asImageBitmap() }
+            if (imageBitmap != null) Image(imageBitmap, null, Modifier.size(34.dp))
+            else IconTile(RemoteIcons.Apps)
+        },
+        onClick = { onToggle(!checked) },
+    ) {
+        RemoteSwitch(checked, onCheckedChange = onToggle)
     }
 }

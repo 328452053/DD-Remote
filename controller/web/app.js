@@ -109,6 +109,7 @@
       aboutTitle: '关于', aboutTagline: '安全远程访问你的 Android 设备', aboutVersion: v => v ? `版本 ${v}` : '', updateCheck: '检查更新',
       website: '官方网站', sourceCode: '开源代码', privacyTitle: '隐私政策', shortcutsTitle: '操作与快捷键', licensesTitle: '开源许可',
       homeSearch: '搜索应用', homeEmpty: '尚未勾选应用，请在 Android 设备上选择允许远控的应用。', homeNoMatch: '没有匹配的应用',
+      profileClone: '应用分身', profileWork: '工作资料', profilePrivate: '隐私空间',
       advancedTitle: '高级', lockScreen: '锁定', lockedTitle: '已锁定', unlockFailed: '没有解锁，请重试。',
       scTouchTitle: '鼠标与触控板', scRightClick: '右键 / 鼠标侧键返回', scBack: '返回上一页',
       scWheel: '滚轮 / 双指滑动', scScroll: '上下左右滚动', scPinch: 'Ctrl + 滚轮', scZoom: '双指缩放',
@@ -266,6 +267,7 @@
       aboutTitle: 'About', aboutTagline: "Secure remote access to your Android device", aboutVersion: v => v ? `Version ${v}` : '', updateCheck: 'Check for updates',
       website: 'Website', sourceCode: 'Source code', privacyTitle: 'Privacy policy', shortcutsTitle: 'Controls & shortcuts', licensesTitle: 'Open-source licenses',
       homeSearch: 'Search apps', homeEmpty: 'No apps selected yet. Choose allowed apps on the Android device.', homeNoMatch: 'No app matches',
+      profileClone: 'Clone', profileWork: 'Work', profilePrivate: 'Private',
       advancedTitle: 'Advanced', lockScreen: 'Lock', lockedTitle: 'Locked', unlockFailed: 'Not unlocked. Try again.',
       scTouchTitle: 'Mouse & trackpad', scRightClick: 'Right-click / mouse Back button', scBack: 'Back',
       scWheel: 'Scroll wheel / two-finger scroll', scScroll: 'Scroll', scPinch: 'Ctrl + scroll', scZoom: 'Pinch zoom',
@@ -4208,9 +4210,11 @@
     card.className = 'task-card';
     const heading = document.createElement('div');
     heading.className = 'task-heading';
+    const profileSuffix = profileLabelFor(task);
+    const displayName = profileSuffix ? `${task.name} · ${profileSuffix}` : task.name;
     const name = document.createElement('span');
     name.className = 't-title';
-    name.textContent = task.name;
+    name.textContent = displayName;
     const preview = document.createElement('div');
     preview.className = 'task-preview';
     let icon = null;
@@ -4220,12 +4224,12 @@
     if (icon) heading.append(taskImage(icon, 'task-icon'));
     if (picture) preview.append(taskImage(picture, 'task-image'));
     else if (icon) preview.append(taskImage(icon, 'task-icon'));
-    else preview.textContent = task.name;
+    else preview.textContent = displayName;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn-text task-close-app';
     button.textContent = words.taskClose;
-    button.setAttribute('aria-label', words.taskCloseLabel(task.name));
+    button.setAttribute('aria-label', words.taskCloseLabel(displayName));
     async function closeTask() {
       if (button.disabled || clearingTasks) return;
       const request = taskRequest;
@@ -4233,7 +4237,9 @@
       closingTasks++;
       updateClearTasks();
       try {
-        await api('/api/tasks/close', 'POST', { id: task.id, component: task.component });
+        const body = { id: task.id, component: task.component };
+        if (Number.isInteger(task.user) && task.user > 0) body.user = task.user;
+        await api('/api/tasks/close', 'POST', body);
         if (request === taskRequest) {
           card.remove();
           tasksList.hidden = !tasksList.childElementCount;
@@ -4258,7 +4264,9 @@
       const session = sessionId;
       closeTasks();
       try {
-        const res = await api('/api/tasks/open', 'POST', { id: task.id, component: task.component });
+        const body = { id: task.id, component: task.component };
+        if (Number.isInteger(task.user) && task.user > 0) body.user = task.user;
+        const res = await api('/api/tasks/open', 'POST', body);
         if (!res.ok) throw new Error(String(res.status));
       } catch (e) {
         if (stopped || session !== sessionId) return;
@@ -4268,7 +4276,7 @@
     }
     preview.tabIndex = 0;
     preview.setAttribute('role', 'button');
-    preview.setAttribute('aria-label', words.taskOpenLabel(task.name));
+    preview.setAttribute('aria-label', words.taskOpenLabel(displayName));
     preview.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openTask(); }
     });
@@ -4714,15 +4722,28 @@
     }
   }
 
-  async function fetchIcon({ app, pkg, img, gen }) {
-    const cached = appIcons.get(pkg);
+  function profileLabelFor(entry) {
+    if (!entry) return '';
+    const kind = String(entry.profile || '');
+    if (!kind || kind === 'main') return '';
+    if (kind === 'clone') return words.profileClone;
+    if (kind === 'work') return words.profileWork;
+    if (kind === 'private') return words.profilePrivate;
+    return String(entry.profileLabel || '');
+  }
+
+  async function fetchIcon({ app, pkg, user, cacheKey, img, gen }) {
+    const cached = appIcons.get(cacheKey);
     if (cached && cached.v === app.v) { img.src = cached.url; return; }
     try {
-      const response = await api('/api/icon/' + encodeURIComponent(pkg));
+      const iconPath = user > 0
+        ? '/api/icon/' + encodeURIComponent(pkg) + '/' + encodeURIComponent(String(user))
+        : '/api/icon/' + encodeURIComponent(pkg);
+      const response = await api(iconPath);
       const url = URL.createObjectURL(await response.blob());
-      const prev = appIcons.get(pkg);
+      const prev = appIcons.get(cacheKey);
       if (prev) URL.revokeObjectURL(prev.url);
-      appIcons.set(pkg, { v: app.v, url });
+      appIcons.set(cacheKey, { v: app.v, url });
       if (gen === iconQueueGen) img.src = url;
     } catch (_) {
       if (gen === iconQueueGen) img.classList.add('missing');
@@ -4731,18 +4752,27 @@
 
   function iconFor(app, img) {
     const pkg = String(app.pkg || app.component.split('/')[0]);
-    const cached = appIcons.get(pkg);
+    const user = Number.isInteger(app.user) && app.user > 0 ? app.user : 0;
+    const cacheKey = user > 0 ? `${pkg}@${user}` : pkg;
+    const cached = appIcons.get(cacheKey);
     if (cached && cached.v === app.v) { img.src = cached.url; return; }
-    iconQueue.push({ app, pkg, img, gen: iconQueueGen });
+    iconQueue.push({ app, pkg, user, cacheKey, img, gen: iconQueueGen });
     pumpIconQueue();
   }
 
   function appButton(app, className) {
     const b = document.createElement('button');
     b.type = 'button'; b.className = className; b.setAttribute('role', 'listitem');
-    b.innerHTML = '<img alt=""><span></span>';
-    b.querySelector('span').textContent = app.name;
-    b.title = app.name;
+    const profileText = profileLabelFor(app);
+    if (className === 'local-row' && profileText) {
+      b.innerHTML = '<img alt=""><span class="local-row-text"><span class="local-row-name"></span><span class="local-row-sub"></span></span>';
+      b.querySelector('.local-row-name').textContent = app.name;
+      b.querySelector('.local-row-sub').textContent = profileText;
+    } else {
+      b.innerHTML = '<img alt=""><span></span>';
+      b.querySelector('span').textContent = app.name;
+    }
+    b.title = profileText ? `${app.name} · ${profileText}` : app.name;
     iconFor(app, b.querySelector('img'));
     b.addEventListener('click', () => launchFromHome(app, b));
     return b;
@@ -4770,7 +4800,11 @@
     if (!homeGrid) return;
     resetIconQueue();
     const query = (homeQuery?.value || '').trim().toLowerCase();
-    const shown = query ? localApps.filter(a => a.name.toLowerCase().includes(query) || a.component.toLowerCase().includes(query)) : localApps;
+    const shown = query ? localApps.filter(a =>
+      a.name.toLowerCase().includes(query) ||
+      a.component.toLowerCase().includes(query) ||
+      profileLabelFor(a).toLowerCase().includes(query)
+    ) : localApps;
     const empty = $('local-home-empty');
     empty.hidden = shown.length > 0;
     empty.textContent = localApps.length ? words.homeNoMatch : words.homeEmpty;
@@ -4846,7 +4880,9 @@
   function launchFromHome(app, button) {
     if (homeLaunch) return;
     const id = ++homeLaunchId;
-    if (!out.send(JSON.stringify({ type: 'launch', component: app.component, requestId: id }))) {
+    const payload = { type: 'launch', component: app.component, requestId: id };
+    if (Number.isInteger(app.user) && app.user > 0) payload.user = app.user;
+    if (!out.send(JSON.stringify(payload))) {
       showNote(words.operationFailed);
       return;
     }

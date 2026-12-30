@@ -31,7 +31,7 @@ import java.util.Set;
  * and hands its protected Binder to the owning app only after verifying package identity.
  */
 public final class EngineMain {
-    public static final int PROTOCOL_VERSION = 28;
+    public static final int PROTOCOL_VERSION = 29;
     private static final int MAX_FRAME = 512 * 1024;
     private static final int DEFAULT_WIDTH = 720, DEFAULT_HEIGHT = 1280, DEFAULT_DENSITY = 320;
     private static final int MIN_SIDE = 360, MAX_SIDE = 3840, MAX_PIXELS = 4_700_000;
@@ -111,7 +111,7 @@ public final class EngineMain {
         Handler handler = new Handler(Looper.getMainLooper());
         EngineBinder[] binderRef = new EngineBinder[1];
         android.app.ActivityManager activityManager = context.getSystemService(android.app.ActivityManager.class);
-        AudioStreamer audio = new AudioStreamer(context, handler, () -> controller.audioPackages(activityManager),
+        AudioStreamer audio = new AudioStreamer(context, handler, () -> controller.audioTargets(activityManager),
                 new AudioStreamer.PacketListener() {
             @Override
             public void onState(AudioStreamer.State state) {
@@ -153,12 +153,13 @@ public final class EngineMain {
         EngineBinder binder = new EngineBinder(controller, assistController, assistSurface, audio, appUid, handler);
         binderRef[0] = binder;
         SensitiveUseWatcher sensitiveUse = new SensitiveUseWatcher(handler, controller::getDisplayId, appUid,
-                (kind, packageName, active) -> {
+                (kind, packageName, userId, active) -> {
                     try {
                         binder.pushState(new JSONObject()
                                 .put("type", "sensitive_use")
                                 .put("kind", kind)
                                 .put("package", packageName)
+                                .put("user", userId)
                                 .put("active", active)
                                 .toString());
                     } catch (Exception ignored) {
@@ -166,12 +167,13 @@ public final class EngineMain {
                 });
         sensitiveUse.start(context);
         AppAccessWatcher appAccess = new AppAccessWatcher(handler, controller::getDisplayId, appUid,
-                (kind, packageName, count, firstMs, lastMs) -> {
+                (kind, packageName, userId, count, firstMs, lastMs) -> {
                     try {
                         binder.pushState(new JSONObject()
                                 .put("type", "app_access")
                                 .put("kind", kind)
                                 .put("package", packageName)
+                                .put("user", userId)
                                 .put("count", count)
                                 .put("firstMs", firstMs)
                                 .put("lastMs", lastMs)
@@ -611,6 +613,29 @@ public final class EngineMain {
                         request.optString("codec", "opus"));
                 return new Reply(audioStateJson(state).put("display", id), null);
             }
+            case "launcher_apps": {
+                int engineUser = DisplayContentInspector.engineUserId();
+                java.util.List<ProfileLaunch.Profile> profiles = ProfileLaunch.profiles(controller.resolveContext(), engineUser);
+                org.json.JSONArray profileArray = new org.json.JSONArray();
+                for (ProfileLaunch.Profile profile : profiles) {
+                    profileArray.put(new JSONObject()
+                            .put("id", profile.id)
+                            .put("name", profile.name)
+                            .put("kind", profile.kind.wire)
+                            .put("running", profile.running));
+                }
+                org.json.JSONArray appArray = new org.json.JSONArray();
+                for (ProfileLaunch.Target target : ProfileLaunch.secondaryLauncherApps(profiles, engineUser)) {
+                    appArray.put(new JSONObject()
+                            .put("component", target.component.flattenToString())
+                            .put("pkg", target.component.getPackageName())
+                            .put("user", target.user));
+                }
+                result.put("engineUser", engineUser)
+                        .put("profiles", profileArray)
+                        .put("apps", appArray);
+                return new Reply(result, null);
+            }
             case "app_policy": {
                 org.json.JSONArray entries = request.getJSONArray("packages");
                 java.util.Set<String> packages = new java.util.HashSet<>();
@@ -625,16 +650,22 @@ public final class EngineMain {
             case "tasks":
                 result.put("tasks", DisplayContentInspector.virtualTasks(id, new ComponentName(PACKAGE, PACKAGE + ".VirtualHomeActivity")));
                 return new Reply(result, null);
-            case "close_task":
+            case "close_task": {
+                int engineUser = DisplayContentInspector.engineUserId();
+                int user = request.optInt("user", engineUser);
                 boolean closed = DisplayContentInspector.closeVirtualTask(id, request.getInt("id"),
                         ComponentName.unflattenFromString(request.getString("component")),
+                        user,
                         new ComponentName(PACKAGE, PACKAGE + ".VirtualHomeActivity"));
                 if (closed) audio.onTasksChanged();
                 result.put("ok", closed);
                 return new Reply(result, null);
+            }
             case "open_task": {
+                int engineUser = DisplayContentInspector.engineUserId();
+                int user = request.optInt("user", engineUser);
                 ComponentName component = ComponentName.unflattenFromString(request.getString("component"));
-                boolean opened = controller.openTask(request.getInt("id"), component);
+                boolean opened = controller.openTask(request.getInt("id"), component, user);
                 result.put("ok", opened);
                 return new Reply(result, null);
             }
@@ -652,6 +683,7 @@ public final class EngineMain {
                 result.put("displayGroup", info.getInt("displayGroup"));
                 result.put("activityCount", info.getInt("activityCount"));
                 result.put("topComponent", info.getString("topComponent"));
+                result.put("topUserId", info.getInt("topUserId"));
                 result.put("leakedToDefaultDisplay", info.getBoolean("leakedToDefaultDisplay"));
                 result.put("frameAt", info.getLong("frameAtMs"));
                 result.put("width", controller.getWidth()).put("height", controller.getHeight())
@@ -734,15 +766,18 @@ public final class EngineMain {
                 return new Reply(result, jpeg);
             }
             case "launch": {
+                int engineUser = DisplayContentInspector.engineUserId();
+                int user = request.optInt("user", engineUser);
                 String raw = request.getString("component");
                 ComponentName component = ComponentName.unflattenFromString(raw);
                 if (component == null
+                        || user < 0
                         || !component.getPackageName().matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")
                         || !component.getClassName().matches("[A-Za-z0-9_.$]+")
                         || (PACKAGE.equals(component.getPackageName()) && (!appDebuggable || !component.getClassName().endsWith(".TestActivity")))) {
                     throw new IllegalArgumentException("invalid activity");
                 }
-                VirtualDisplayController.Launch launch = controller.launchActivity(component);
+                VirtualDisplayController.Launch launch = controller.launchActivity(component, user);
                 boolean ok = launch == VirtualDisplayController.Launch.STARTED;
                 result.put("ok", ok);
                 if (!ok) result.put("error", controller.getLastError());

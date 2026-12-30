@@ -158,7 +158,8 @@ class RemoteService : Service() {
         }
         if (intent?.action == ACTION_CLOSE_APP) {
             val packageName = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
-            if (packageName.isNotEmpty()) executor.execute { closeVirtualApp(packageName) }
+            val userId = intent.getIntExtra(EXTRA_USER_ID, hostUserId())
+            if (packageName.isNotEmpty()) executor.execute { closeVirtualApp(packageName, userId) }
             return if (state == State.RUNNING || state == State.STARTING) START_STICKY else START_NOT_STICKY
         }
         if (intent?.action == ACTION_ASSIST_PAUSE) {
@@ -443,16 +444,24 @@ class RemoteService : Service() {
         }
     }
 
-    /** Closes [packageName]'s windows on the virtual screen, from the camera/microphone/location notification. */
-    private fun closeVirtualApp(packageName: String) {
+    /** Closes [packageName]'s windows in [userId] on the virtual screen, from the camera/microphone/location notification. */
+    private fun closeVirtualApp(packageName: String, userId: Int) {
         if (!app.bridge.ready()) return
         runCatching {
             val tasks = app.bridge.call("tasks").json.optJSONArray("tasks") ?: return
             for (i in 0 until tasks.length()) {
                 val task = tasks.optJSONObject(i) ?: continue
                 val component = task.optString("component")
+                val taskUser = task.optInt("user", hostUserId())
+                if (taskUser != userId) continue
                 if (ComponentName.unflattenFromString(component)?.packageName != packageName) continue
-                app.bridge.call(org.json.JSONObject().put("op", "close_task").put("id", task.optInt("id")).put("component", component))
+                app.bridge.call(
+                    org.json.JSONObject()
+                        .put("op", "close_task")
+                        .put("id", task.optInt("id"))
+                        .put("component", component)
+                        .put("user", taskUser),
+                )
             }
         }.onFailure { android.util.Log.w("DDRemote", "Could not close the app on the virtual screen", it) }
     }
@@ -685,6 +694,7 @@ class RemoteService : Service() {
         const val ACTION_ASSIST_DECLINE = "com.ybblab.ddremote.ASSIST_DECLINE"
         const val EXTRA_SESSION_ID = "session_id"
         const val EXTRA_PACKAGE = "package"
+        const val EXTRA_USER_ID = "user_id"
         const val EXTRA_ASSIST_REQUEST_ID = "assist_request_id"
         /** Why remote stopped by itself, as written in the log's "reason" field. */
         const val STOP_REASON_NOTIFICATIONS = "notifications_off"

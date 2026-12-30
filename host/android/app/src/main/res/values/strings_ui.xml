@@ -77,15 +77,36 @@
     <string name="ui_ready_title">Ready to go</string>
     <string name="ui_ready_desc">You can now add a controlling device.</string>
     <string name="ui_apps_row">Allowed apps</string>
-    <string name="ui_apps_note">Select the apps you want to access remotely.</string>
+    <string name="ui_apps_note">Only enabled apps appear on the remote desktop. Newly installed apps and clones stay off by default.</string>
     <plurals name="ui_apps_count">
         <item quantity="one">%1$d app</item>
         <item quantity="other">%1$d apps</item>
     </plurals>
-    <string name="ui_apps_all">Allow all apps</string>
-    <string name="ui_apps_all_note">Every app on this Android device can be opened remotely, also ones you install later. Turn this off to choose apps one by one.</string>
     <string name="ui_apps_none">None yet</string>
-    <string name="ui_apps_all_count">All apps</string>
+    <string name="ui_apps_select_all">Select all</string>
+    <string name="ui_apps_deselect_all">Clear all</string>
+    <string name="ui_apps_clear">Clear</string>
+    <string name="ui_apps_group_allowed">Allowed</string>
+    <string name="ui_apps_group_other">Other apps</string>
+    <string name="ui_apps_search_hint">Search apps</string>
+    <string name="ui_apps_no_match">No matching apps</string>
+    <string name="ui_apps_summary_none">No apps allowed</string>
+    <plurals name="ui_apps_summary_allowed">
+        <item quantity="one">%1$d app allowed</item>
+        <item quantity="other">%1$d apps allowed</item>
+    </plurals>
+    <string name="ui_apps_summary_with_extra">%1$s · incl. %2$s</string>
+    <string name="ui_apps_summary_extra_item">%1$d %2$s</string>
+    <string name="ui_apps_summary_extra_sep">, </string>
+    <plurals name="ui_apps_search_results">
+        <item quantity="one">%1$d match</item>
+        <item quantity="other">%1$d matches</item>
+    </plurals>
+    <string name="ui_profile_main">Main</string>
+    <string name="ui_profile_clone">Clone</string>
+    <string name="ui_profile_work">Work</string>
+    <string name="ui_profile_private">Private</string>
+    <string name="ui_profile_other">Other</string>
     <string name="ui_ready_on_other">On the controlling device</string>
     <string name="ui_ready_how1">Open DD-Remote and choose Add device.</string>
     <string name="ui_ready_how2">Pair using your chosen connection method and check the verification code.</string>

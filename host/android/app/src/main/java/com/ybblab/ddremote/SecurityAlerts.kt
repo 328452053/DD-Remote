@@ -156,6 +156,7 @@ object SecurityAlerts {
         kind: String,
         appLabel: String,
         packageName: String,
+        userId: Int,
         devices: List<String>,
         reuseId: Int? = null,
     ): Int {
@@ -179,7 +180,8 @@ object SecurityAlerts {
                         id,
                         Intent(context, RemoteService::class.java)
                             .setAction(RemoteService.ACTION_CLOSE_APP)
-                            .putExtra(RemoteService.EXTRA_PACKAGE, packageName),
+                            .putExtra(RemoteService.EXTRA_PACKAGE, packageName)
+                            .putExtra(RemoteService.EXTRA_USER_ID, userId),
                     ),
                 )
                 .addAction(
