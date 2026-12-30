@@ -176,8 +176,8 @@
         <div id="nav-right" class="nav-side right">
           <button id="assist-end-btn" class="assist-end-btn" type="button" hidden data-i18n="assistEndBtn">End assist</button>
           <div class="nav-tools" role="group">
-            <button id="nav-lock" class="tool small" type="button" hidden data-tip="lockScreen">
-              <svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>
+            <button id="nav-home" class="tool small" type="button" hidden data-tip="controllerHome">
+              <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V19a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9.5"/><path d="M9.5 20.5v-6a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v6"/></svg>
             </button>
             <button id="settings-btn" class="tool small" type="button" data-tip="settings" aria-expanded="false">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.7 2.5-2 .9-2.4-.9-2 3.4 1.8 1.8v2.6L2.9 15l2 3.4 2.4-.9 2 .9.7 2.6h4l.7-2.6 2-.9 2.4.9 2-3.4-1.8-1.7v-2.6l1.8-1.8-2-3.4-2.4.9-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -259,6 +259,11 @@
               <button id="quick-setting" class="row no-tile" type="button" role="switch" aria-checked="false" hidden>
                 <span class="text"><span class="t-body" data-i18n="quickTitle">Device authentication</span></span>
                 <span class="value" id="quick-state"></span>
+              </button>
+              <button id="settings-lock" class="row" type="button" hidden>
+                <span class="tile"><svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg></span>
+                <span class="text"><span class="t-body" data-i18n="lockScreen">Lock</span></span>
+                <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
               </button>
               <button id="all-phones-row" class="row conn-all" type="button" hidden>
                 <span class="tile"><svg viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="6" height="6" rx="1.5"/><rect x="13.5" y="4.5" width="6" height="6" rx="1.5"/><rect x="4.5" y="13.5" width="6" height="6" rx="1.5"/><rect x="13.5" y="13.5" width="6" height="6" rx="1.5"/></svg></span>

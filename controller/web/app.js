@@ -43,7 +43,7 @@
       pairFailed: '配对没有成功，请在 Android 设备上换一个配对码再试。', tooManyRequests: '请求过于频繁，请稍后再试。',
       operationFailed: '操作未完成，请检查虚拟屏幕或应用授权。',
       sessionLost: '连接已断开，正在重连。', noApps: 'Android 设备端尚未勾选允许远控的应用',
-      devicesTitle: 'Android 设备', current: '当前', allPhones: '全部 Android 设备', deviceHome: '返回设备列表', online: '在线', offline: '离线',
+      devicesTitle: 'Android 设备', current: '当前', allPhones: '全部 Android 设备', deviceHome: '返回设备列表', controllerHome: '返回主页', online: '在线', offline: '离线',
       devicesFoot: '点另一台在线的 Android 设备即可切换。', devicesFootBrowser: '在 DD远程 控制端中可以切换 Android 设备。',
       routeFoot: '线路由 DD远程 自动选择：能直连就直连，网络变化时自动切换。',
       catDisplay: '画质与分辨率', catMore: '更多设置',
@@ -200,7 +200,7 @@
       pairFailed: 'Pairing did not work. Make a new code on the Android device and try again.', tooManyRequests: 'Too many attempts. Please try again shortly.',
       operationFailed: 'The action did not complete. Check the virtual screen or allowlist.',
       sessionLost: 'Connection lost. Reconnecting.', noApps: 'No apps allowed on the Android device yet',
-      devicesTitle: 'Android device', current: 'Current', allPhones: 'All Android devices', deviceHome: 'Back to device list', online: 'Online', offline: 'Offline',
+      devicesTitle: 'Android device', current: 'Current', allPhones: 'All Android devices', deviceHome: 'Back to device list', controllerHome: 'Controller home', online: 'Online', offline: 'Offline',
       devicesFoot: 'Tap another online Android device to switch to it.', devicesFootBrowser: 'Switch between Android devices in the DD-Remote app.',
       routeFoot: 'DD-Remote picks the fastest route that works and switches automatically when the network changes.',
       catDisplay: 'Quality & display', catMore: 'More',
@@ -4541,16 +4541,22 @@
     allPhonesRow.addEventListener('click', () => { toggleSettings(false); tellHost({ type: 'phones' }); });
   }
 
-  // ---- lock: hides the picture and stops all input until unlocked. A device with an access password asks for it
-  // again (the phone drops this controller's grant, so the lock holds even against the page itself); otherwise the
-  // desktop app asks for this computer's owner (Touch ID or the login password).
-  const navLock = $('nav-lock'), screenLock = $('screen-lock');
+  // ---- bottom bar home shortcut (returns to controller home / device list) & session lock in settings.
+  const navHome = $('nav-home'), settingsLock = $('settings-lock'), screenLock = $('screen-lock');
   let screenLocked = false;
   // The apps whose window can ask for the device's owner (Touch ID, Windows Hello, the screen lock). Without
   // one, and with no access password, a lock could not be trusted, so there is none.
   const OWNER_CHECK = ['macos', 'windows', 'android', 'ios', 'ipados'];
   const ownerCheck = () => inApp && (!hostDevice || OWNER_CHECK.includes(hostDevice.platform));
-  function updateLockButton() { if (navLock) navLock.hidden = assistMode || !(phoneHasPassword || ownerCheck()); }
+  function updateLockButton() {
+    if (navHome) navHome.hidden = !inApp || assistMode;
+    if (settingsLock) settingsLock.hidden = assistMode || !(phoneHasPassword || ownerCheck());
+  }
+  navHome?.addEventListener('click', () => {
+    toggleSettings(false);
+    closeTasks();
+    tellHost({ type: 'phones' });
+  });
   function lockScreen() {
     if (phoneHasPassword) { showLock(); return; }
     if (!ownerCheck() || !screenLock) return;
@@ -4568,7 +4574,7 @@
     updateStatusBar();
     $('screen-unlock')?.focus({ preventScroll: true });
   }
-  navLock?.addEventListener('click', lockScreen);
+  settingsLock?.addEventListener('click', lockScreen);
   $('screen-unlock')?.addEventListener('click', () => {
     if (!screenLocked) return;
     $('screen-lock-error').textContent = '';
