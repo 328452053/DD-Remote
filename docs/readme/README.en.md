@@ -7,7 +7,7 @@
 
 # DD-Remote
 
-Use the apps on your Android phone from a computer, tablet, or another phone, wherever you are.<br />
+Use the apps on your Android phone from a computer, tablet, or another phone, or help family live with Remote Assist.<br />
 No root required · Leaves your VPN slot free · No server to set up
 
 [Download](https://github.com/ybblab/DD-Remote/releases) · [Website](https://dd-remote.ybblab.com)
@@ -27,11 +27,12 @@ No root required · Leaves your VPN slot free · No server to set up
 ## Features
 
 - **Remote access with the phone locked.** Apps run on an isolated virtual display while the physical screen stays dark and media audio stays off the phone’s speakers.
+- **Remote Assist mode.** Works alongside the virtual display to help family or friends on their real screen, supporting initiation from either side and one-time accountless invitations, with a permission-free Dynamic Island, edge glow, View-only mode, instant pause, and owner-touch priority.
 - **No root required.** Choose wireless debugging, network debugging, Shizuku, or root.
 - **Only the apps you allow.** Apps you leave unselected are neither streamed nor available for remote input.
 - **Direct connections when available.** Connect over the same Wi-Fi network or peer to peer over the internet with WebRTC, with an encrypted relay as a fallback.
 - **No server to set up.** Tailscale is built in, so there’s no separate app to install. Your VPN slot stays free, and you don’t need a DD-Remote account.
-- **One interface across five platforms.** The Controller uses the same interface on macOS, Windows, Linux, Android, and iOS.
+- **One interface across five platforms.** The Controller uses the same interface on macOS, Windows, Linux, Android, and iOS, with custom device nicknames and a bottom-bar Home shortcut.
 
 ## How it works
 
@@ -45,8 +46,9 @@ The Host runs the engine as Android’s shell user. The engine creates a virtual
 
 - To pair, verify the security code, enter the one-time pairing code, and provide the access password.
 - Five consecutive incorrect passwords automatically remove the Controller.
+- Remote Assist requires fresh on-device approval every time (zero frames beforehand), protects the DD-Remote host app during sessions, strictly isolates physical and virtual video streams, and destroys grants immediately on screen lock or device revocation.
 - A persistent notification on the phone lets you disconnect with one tap. Dismissing it stops remote access.
-- Connection and sensitive permission logs are encrypted on the phone and cannot be edited or deleted.
+- Remote Control, Remote Assist, and sensitive permission logs are encrypted on the phone and cannot be edited or deleted.
 
 Report vulnerabilities privately as described in [SECURITY.md](../../SECURITY.md).
 
@@ -67,8 +69,9 @@ Self-signed Windows and macOS packages may trigger system warnings. The Mac app 
 
 1. Download from [Releases](https://github.com/ybblab/DD-Remote/releases). Install `Host` on the phone (Android 13+) and `Controller` on the device you’ll use to control it. New Android APKs require a 64-bit Android system.
 2. Follow the [website guide](https://dd-remote.ybblab.com/download/) to grant permissions and pair your devices. On iOS, [self-signing is required](../en/ios-install.md).
-3. After the first password unlock, enable Device authentication to use Face ID, Touch ID, Windows Hello or Android system authentication automatically. Choose **Use access password** to switch back. Linux uses the access password.
-4. Manage each pairing in **Settings → Device authentication**. Biometric data stays on the controller. Changing the password or revoking the pairing invalidates the authorization.
+3. Tap a device in the Controller to choose **Remote control** or **Remote assist** inline and set custom nicknames, or create a one-time accountless assist invitation directly on the Host phone.
+4. After the first password unlock, enable Device authentication to use Face ID, Touch ID, Windows Hello or Android system authentication automatically. Choose **Use access password** to switch back. Linux uses the access password.
+5. Manage each pairing in **Settings → Device authentication**. Biometric data stays on the controller. Changing the password or revoking the pairing invalidates the authorization.
 
 ## Building from source
 
