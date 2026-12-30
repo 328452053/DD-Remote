@@ -80,9 +80,11 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HomeScreen(app: RemoteApp, onOpenSettings: () -> Unit, onAddDevice: () -> Unit, onOpenDevices: () -> Unit,
                onOpenDevice: (String) -> Unit, onOpenLog: () -> Unit, onOpenAccess: () -> Unit, onOpenPassword: () -> Unit,
+               onOpenAssist: () -> Unit = {},
                batteryUnrestricted: Boolean = true, onFixBattery: () -> Unit = {}) {
     val context = LocalContext.current
     val snapshot by app.sessions.snapshot.collectAsStateWithLifecycle()
+    val assistState by app.assist.state.collectAsStateWithLifecycle()
     val remoteEnabled by app.sessions.enabled.collectAsStateWithLifecycle()
     val tailnet by app.tailnet.state.collectAsStateWithLifecycle()
     val starting by app.sessions.starting.collectAsStateWithLifecycle()
@@ -220,6 +222,14 @@ fun HomeScreen(app: RemoteApp, onOpenSettings: () -> Unit, onAddDevice: () -> Un
                     if (todayUses > 0) stringResource(R.string.ui_log_today, todayUses) else null, Modifier.weight(1f).fillMaxHeight(), onOpenLog)
             }
 
+            if (locked) {
+                AssistHomeCard(
+                    state = assistState,
+                    onOpenAssist = onOpenAssist,
+                    onEndAssist = { app.assist.endSession(com.ybblab.ddremote.AssistCoordinator.EndReason.OWNER) },
+                )
+            }
+
             if (devices.isNotEmpty()) {
                 GroupTitle(stringResource(R.string.ui_home_devices), Modifier.padding(top = 24.dp)) {
                     if (devices.size > HOME_DEVICES) ActionText(stringResource(R.string.ui_devices_all, devices.size), onClick = onOpenDevices)
@@ -246,6 +256,50 @@ fun HomeScreen(app: RemoteApp, onOpenSettings: () -> Unit, onAddDevice: () -> Un
 }
 
 private const val HOME_DEVICES = 4
+
+@Composable
+private fun AssistHomeCard(
+    state: com.ybblab.ddremote.AssistCoordinator.UiState,
+    onOpenAssist: () -> Unit,
+    onEndAssist: () -> Unit,
+) {
+    val active = state.active
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(active?.startedAtMs) {
+        while (active != null) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    Card(Modifier.padding(top = 10.dp)) {
+        if (active != null) {
+            val elapsed = com.ybblab.ddremote.AssistCoordinator.formatTimer(
+                (nowMs - active.startedAtMs).coerceAtLeast(0L),
+            )
+            ListRow(
+                title = stringResource(
+                    if (active.paused) R.string.assist_island_paused_short else R.string.assist_island_active_short,
+                    elapsed,
+                ),
+                subtitle = active.controllerName,
+                subtitleColor = if (active.paused) StatusWarning else com.ybblab.ddremote.ui.theme.StatusError,
+                leading = { IconTile(RemoteIcons.Shield) },
+                onClick = onOpenAssist,
+            ) {
+                ActionText(stringResource(R.string.assist_end), color = com.ybblab.ddremote.ui.theme.StatusError, onClick = onEndAssist)
+            }
+        } else {
+            ListRow(
+                title = stringResource(R.string.assist_title),
+                subtitle = stringResource(R.string.assist_home_desc),
+                leading = { IconTile(RemoteIcons.Shield) },
+                onClick = onOpenAssist,
+            ) {
+                Chevron()
+            }
+        }
+    }
+}
 
 private class LiveViewer(val name: String, val icon: ImageVector, val app: String?, val appPackage: String?,
                          val onOpen: () -> Unit, val onDisconnect: () -> Unit)

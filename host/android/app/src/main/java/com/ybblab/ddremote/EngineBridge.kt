@@ -195,6 +195,19 @@ class EngineBridge(private val context: Context) {
 
     fun call(op: String): Response = call(JSONObject().put("op", op))
 
+    fun setAssistSurface(slot: String, args: Bundle): Boolean {
+        val remote = connectedEngine() ?: return false
+        return try {
+            remote.setAssistSurface(slot, args)
+        } catch (error: android.os.DeadObjectException) {
+            if (!remote.asBinder().isBinderAlive) service.compareAndSet(remote, null)
+            false
+        } catch (error: Exception) {
+            Log.w("DDRemote", "setAssistSurface($slot) failed: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
     fun setStreamConfig(jpeg: Boolean, h264: Boolean, requestKeyFrame: Boolean = false): JSONObject? =
         runCatching {
             if (!ready()) return@runCatching null

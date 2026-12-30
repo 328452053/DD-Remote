@@ -179,6 +179,7 @@ class MainActivity : ComponentActivity() {
                     top == "log" -> ConnectionLogScreen(app, onBack = pop, onOpenUse = openUse)
                     top?.startsWith("use:") == true -> SessionDetailScreen(app, top.removePrefix("use:"), onBack = pop)
                     top == "help" -> HelpScreen(app, onBack = pop, onOpenAccess = { push("access") }, onOpenNetwork = { push("network") })
+                    top == "assist" -> if (passwordSet) AssistRequestScreen(app, onBack = pop) else PasswordScreen(app, onBack = pop)
                     top == "add" -> if (passwordSet) AddDeviceScreen(app, onBack = pop) else PasswordScreen(app, onBack = pop)
                     !setupDone -> when (setupPage) {
                         0 -> WelcomeScreen(onStart = { setupPage = 1 })
@@ -201,6 +202,7 @@ class MainActivity : ComponentActivity() {
                     else -> HomeScreen(app, onOpenSettings = { push("settings") }, onOpenDevices = { push("devices") },
                         onAddDevice = { push("add") }, onOpenDevice = openDevice, onOpenLog = { push("log") },
                         onOpenAccess = { push("access") }, onOpenPassword = { push("password") },
+                        onOpenAssist = { push("assist") },
                         batteryUnrestricted = batteryUnrestricted, onFixBattery = ::requestBatteryExemption)
                 }
             } }

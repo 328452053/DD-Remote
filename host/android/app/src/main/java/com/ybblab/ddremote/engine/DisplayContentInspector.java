@@ -464,6 +464,14 @@ final class DisplayContentInspector {
         }
     }
 
+    static String defaultTopComponent() {
+        try {
+            return topComponent(rootTasks(Display.DEFAULT_DISPLAY));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static List<?> rootTasks(int displayId) throws ReflectiveOperationException {
         Class<?> managerClass = Class.forName("android.app.IActivityTaskManager");
         Method query;

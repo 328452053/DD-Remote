@@ -42,7 +42,10 @@
               <h2 id="hero-title" class="hero-title"></h2>
               <p class="hero-status"><i id="hero-dot" class="hero-dot" aria-hidden="true"></i><span id="hero-status"></span></p>
             </div>
-            <button id="hero-go" class="btn primary hero-go" type="button" hidden>Connect</button>
+            <div class="hero-actions">
+              <button id="hero-go" class="btn primary hero-go" type="button" hidden>Remote control</button>
+              <button id="hero-assist" class="btn secondary hero-assist" type="button" hidden data-t="remoteAssist">Remote assist</button>
+            </div>
           </div>
           <div id="phone-list" hidden></div>
           <div id="discovered-phones" class="device-discovery" hidden>
@@ -50,10 +53,16 @@
             <div id="discovered-list"></div>
           </div>
         </div>
-        <button id="add-device" class="add-device" type="button" aria-controls="add-device-page">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span data-t="addDevice">Add device</span>
-        </button>
+        <div class="home-footer-actions">
+          <button id="add-device" class="add-device" type="button" aria-controls="add-device-page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-t="addDevice">Add device</span>
+          </button>
+          <button id="accept-assist-invite" class="add-device" type="button" aria-controls="add-device-page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3z"/><path d="m9.5 12 1.8 1.8 3.5-3.6"/></svg>
+            <span data-t="acceptAssistInvite">Accept assist invite</span>
+          </button>
+        </div>
       </section>
       <p id="phones-error" class="g-foot error" role="alert"></p>
     </div>
@@ -272,6 +281,8 @@
       <button id="update-action" class="btn primary" type="button">Download update</button>
     </div>
   </dialog>
+
+  <div id="assist-offers" class="assist-offers" hidden></div>
 
   <aside id="prefs" class="prefs-sheet readable-ui settings-layout" hidden aria-labelledby="prefs-title">
     <header class="settings-nav">

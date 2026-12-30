@@ -124,7 +124,13 @@
       tailSetup: '两端登录同一个 Tailscale 账号，并在 Android 上开启远程控制。',
       signinOpen: '登录 Tailscale',
       signinWait: '在浏览器完成授权后，回到 DD远程。',
-      connect: '连接',
+      connect: '远程控制', remoteControl: '远程控制', remoteAssist: '远程协助',
+      acceptAssistInvite: '接受协助邀请', assistInviteTitle: '接受协助邀请',
+      assistOfferBadge: '远程协助请求',
+      assistOfferTitle: n => `${n} 请求远程协助`,
+      assistOfferDesc: perm => perm === 'view_only' ? '对方邀请你查看屏幕，确认后可查看实时画面。' : '对方邀请你协助操作手机，对方确认后即可开始。',
+      assistAccept: '接受协助', assistDismiss: '忽略',
+      assistWaitConfirm: '核对两端的校验码。对方点击「确认开始共享」后将自动进入协助画面。',
       phonesTitle: '我的设备', discoveredTitle: '新发现的 Android 设备',
       newlyFound: '新发现', lastOnline: '上次在线', lastSignedIn: '上次已登录',
       refreshDevices: '刷新设备', pullToRefresh: '松手刷新', refreshingDevices: '正在刷新…',
@@ -293,7 +299,13 @@
       tailSetup: 'Sign in to the same Tailscale account on both devices and turn on remote control on Android.',
       signinOpen: 'Sign in to Tailscale',
       signinWait: 'Waiting for authorization in your browser. Return to DD-Remote when it finishes.',
-      connect: 'Connect',
+      connect: 'Remote control', remoteControl: 'Remote control', remoteAssist: 'Remote assist',
+      acceptAssistInvite: 'Accept assist invite', assistInviteTitle: 'Accept assist invite',
+      assistOfferBadge: 'Remote assist request',
+      assistOfferTitle: n => `${n} requested remote assist`,
+      assistOfferDesc: perm => perm === 'view_only' ? 'Invited you to view their screen. Sharing begins after they confirm.' : 'Invited you to help operate their phone. Sharing begins after they confirm.',
+      assistAccept: 'Accept assist', assistDismiss: 'Dismiss',
+      assistWaitConfirm: 'Check that the codes match. Assist starts automatically once they tap Start sharing.',
       phonesTitle: 'My devices', discoveredTitle: 'Discovered Android devices',
       newlyFound: 'Newly found', lastOnline: 'Previously online', lastSignedIn: 'Previously signed in',
       refreshDevices: 'Refresh devices', pullToRefresh: 'Release to refresh', refreshingDevices: 'Refreshing…',
@@ -638,20 +650,77 @@
     return p.online ? [T.online, T.routes[p.route]].filter(Boolean).join(' · ') : T.unconfirmedDevice;
   }
 
+  let dismissedAssistOffers = new Set();
+
+  function renderAssistOffers(devices) {
+    const host = $('assist-offers');
+    if (!host) return;
+    const offers = current ? [] : devices.filter(p => p.online && p.assistOffer?.id && !dismissedAssistOffers.has(p.assistOffer.id));
+    host.hidden = offers.length === 0;
+    const first = offers[0];
+    const signature = first ? JSON.stringify([resolveLang(langPref), first.ip, first.assistOffer.id, first.assistOffer.permission, phoneLabel(first, false)]) : '';
+    if (host.dataset.rendered === signature) return;
+    host.dataset.rendered = signature;
+    if (!first) { setChildren(host); return; }
+    const p = first;
+    const offer = p.assistOffer;
+    const card = document.createElement('div');
+    card.className = 'assist-offer-card';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    const label = offer.phoneName || phoneLabel(p, false);
+    card.innerHTML = `<span class="assist-offer-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3z"/><path d="m9.5 12 1.8 1.8 3.5-3.6"/></svg></span>` +
+      `<h2 class="assist-offer-title"></h2><p class="assist-offer-peer"></p><p class="assist-offer-sub"></p>` +
+      `<div class="assist-offer-actions"><button type="button" class="btn secondary assist-offer-dismiss"></button><button type="button" class="btn primary assist-offer-accept"></button></div>`;
+    card.querySelector('.assist-offer-title').textContent = T.assistOfferBadge;
+    card.querySelector('.assist-offer-peer').textContent = label;
+    card.querySelector('.assist-offer-sub').textContent = T.assistOfferDesc(offer.permission);
+    const dismissBtn = card.querySelector('.assist-offer-dismiss');
+    dismissBtn.textContent = T.assistDismiss;
+    dismissBtn.addEventListener('click', () => {
+      dismissedAssistOffers.add(offer.id);
+      renderPhones();
+    });
+    const acceptBtn = card.querySelector('.assist-offer-accept');
+    acceptBtn.textContent = T.assistAccept;
+    acceptBtn.addEventListener('click', () => {
+      dismissedAssistOffers.add(offer.id);
+      connect(p, 1, { mode: 'assist', offerId: offer.id });
+    });
+    setChildren(host, card);
+  }
+
   function phoneRow(p, last) {
+    const trusted = knownPins.has(p.ip);
+    const wrap = document.createElement('div');
+    wrap.className = 'phone-row-wrap';
+    wrap.dataset.ip = p.ip;
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.ip = p.ip;
     b.className = 'row' + (p.checking || p.online || (p.discovered && p.discoverable) ? '' : ' offline');
     // Once the core has confirmed the pairing, a saved address can be tried while its status is checked.
-    b.disabled = !!p.cached && !knownPins.has(p.ip);
+    b.disabled = !!p.cached && !trusted;
     b.innerHTML = `<span class="phone-row-art"></span><span class="text"><span class="t-body"></span><span class="t-small"><i class="dot${p.online && !p.cached ? ' ok' : ''}"></i><span></span></span></span>` +
-      `<span class="phone-meta-right">${p.ip === last ? `<span class="phone-last">${T.last}</span>` : ''}${!b.disabled ? chevron : ''}</span>`;
+      `<span class="phone-meta-right">${p.ip === last ? `<span class="phone-last">${T.last}</span>` : ''}${!trusted && !b.disabled ? chevron : ''}</span>`;
     b.querySelector('.phone-row-art').appendChild(artElement(p, false));
     b.querySelector('.t-body').textContent = phoneLabel(p, false);
     b.querySelector('.t-small span').textContent = phoneStatus(p);
-    b.addEventListener('click', () => { if (!b.disabled) connect(p); });
-    return b;
+    b.addEventListener('click', () => { if (!b.disabled) connect(p, 1, { mode: 'virtual' }); });
+    wrap.appendChild(b);
+    if (trusted && !p.discovered) {
+      const assistBtn = document.createElement('button');
+      assistBtn.type = 'button';
+      assistBtn.className = 'row-assist-btn';
+      assistBtn.disabled = b.disabled;
+      assistBtn.textContent = T.remoteAssist;
+      assistBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        if (!assistBtn.disabled) connect(p, 1, { mode: 'assist' });
+      });
+      wrap.appendChild(assistBtn);
+    }
+    return wrap;
   }
 
   function renderPhoneRows(list, devices, last) {
@@ -696,6 +765,7 @@
       .sort((a, b) => Number(Boolean(b.discoverable)) - Number(Boolean(a.discoverable)) || phoneLabel(a).localeCompare(phoneLabel(b)));
     $('discovered-phones').hidden = iosHome || discovered.length === 0;
     if (!iosHome) renderPhoneRows($('discovered-list'), discovered, last);
+    renderAssistOffers(devices);
     const lead = devices.length === 1 ? devices[0] : null;
     heroLead = lead || null;
     $('hero-card').hidden = !lead;
@@ -713,9 +783,15 @@
       $('hero-go').hidden = false;
       const canConnect = !lead.cached || knownPins.has(lead.ip);
       $('hero-go').disabled = !canConnect;
-      $('hero-go').textContent = T.connect;
+      $('hero-go').textContent = T.remoteControl;
       $('hero-go').classList.toggle('primary', canConnect);
       $('hero-go').classList.toggle('secondary', !canConnect);
+      const heroAssist = $('hero-assist');
+      if (heroAssist) {
+        heroAssist.hidden = !knownPins.has(lead.ip);
+        heroAssist.disabled = !canConnect;
+        heroAssist.textContent = T.remoteAssist;
+      }
     }
     const rows = lead ? [] : devices.slice();
     if (iosHome) rows.push(...discovered);
@@ -1215,7 +1291,7 @@
 
   // ---- reaching an Android device: the core opens a tunnel, then its page loads in the frame and says hello.
   const WARN_AFTER = 2, LOAD_MS = 22000, DIAL_HANDOVER_DEBOUNCE_MS = 1500;
-  let current = null, currentOrigin = '', routeEndpoint = '', routeRequest = null, routeTimer = 0, dialTry = 1, dialTimer = 0, dialTick = 0, helloed = false;
+  let current = null, currentMode = { mode: 'virtual' }, currentOrigin = '', routeEndpoint = '', routeRequest = null, routeTimer = 0, dialTry = 1, dialTimer = 0, dialTick = 0, helloed = false;
   let routeNeedsRetry = false;
   let routeHealthy = false, lanTimer = 0, lanRequest = null, lanCheckPending = false;
   let dialGeneration = 0, dialRequest = null, lastDialAt = 0, networkRedialTimer = 0;
@@ -1260,6 +1336,7 @@
     $('remote').hidden = !on;
     document.querySelector('.page').hidden = on;
     if (!on) {
+      const ephemeralIp = currentMode?.ephemeral ? current?.ip : '';
       dialGeneration++;
       dialRequest?.abort();
       dialRequest = null;
@@ -1268,7 +1345,9 @@
       pendingTunnel = null;
       tellHost({ type: 'tunnel', port: 0 });
       current = null;
+      currentMode = { mode: 'virtual' };
       currentOrigin = '';
+      if (ephemeralIp) api('/api/assist/ephemeral/clear', { ip: ephemeralIp }).catch(() => {});
       routeEndpoint = ''; routeNeedsRetry = false; clearTimeout(routeTimer);
       stopLanCheck();
       clearTimeout(dialTimer);
@@ -1307,16 +1386,17 @@
     dialTick = setInterval(paint, 1000);
   }
 
-  async function connect(p, attempt = 1) {
+  async function connect(p, attempt = 1, sessionOpts = null) {
+    const modeOpts = sessionOpts || (attempt > 1 ? currentMode : { mode: 'virtual' });
     const generation = ++dialGeneration;
     dialRequest?.abort();
     const request = dialRequest = new AbortController();
     lastDialAt = Date.now();
     clearTimeout(networkRedialTimer); networkRedialTimer = 0;
     pendingTunnel = null;
-    if (attempt === 1) remember('last-phone', p.ip);
+    if (attempt === 1 && !modeOpts.ephemeral) remember('last-phone', p.ip);
     resetQuick();
-    current = p; routeEndpoint = p.ip; dialTry = attempt; helloed = false;
+    current = p; currentMode = modeOpts; routeEndpoint = p.ip; dialTry = attempt; helloed = false;
     routeNeedsRetry = false;
     clearTimeout(routeTimer);
     stopLanCheck();
@@ -1328,7 +1408,7 @@
       if (generation !== dialGeneration) return;
       if (attempt >= WARN_AFTER) dial('failed');
       dialTimer = setTimeout(() => {
-        if (generation === dialGeneration && !helloed) connect(p, attempt + 1);
+        if (generation === dialGeneration && !helloed) connect(p, attempt + 1, modeOpts);
       }, attempt >= WARN_AFTER ? 5000 : 800);
     };
     let res;
@@ -1569,6 +1649,14 @@
           ]).then(([device, saved]) => {
             if (initialPairing !== pairing || ip !== current?.ip || targetOrigin !== currentOrigin) return;
             if (device) target.postMessage({ type: 'device', device }, targetOrigin);
+            target.postMessage({
+              type: 'session_mode',
+              mode: currentMode?.mode === 'assist' ? 'assist' : 'virtual',
+              offerId: currentMode?.offerId || '',
+              assistGrant: currentMode?.assistGrant || '',
+              permission: currentMode?.permission || 'control',
+              ephemeral: Boolean(currentMode?.ephemeral || saved?.ephemeral),
+            }, targetOrigin);
             target.postMessage({ type: 'token', token: saved?.token || '' }, targetOrigin);
             if (ip === current?.ip && targetOrigin === currentOrigin) recoverRoute();
           });
@@ -1811,6 +1899,17 @@
   const tailcatFastPollStates = ['fetching_relays', 'connecting_relay', 'securing'];
 
   function showTailcatPairing(state) {
+    if (state.state === 'assist_ready' && state.phone && state.assistGrant) {
+      const targetPhone = state.phone;
+      showAddDevice(false, false);
+      connect(targetPhone, 1, {
+        mode: 'assist',
+        assistGrant: state.assistGrant,
+        permission: state.permission || 'control',
+        ephemeral: true,
+      });
+      return;
+    }
     if (state.state === 'paired') {
       if (state.phone?.displayName) savePhoneInfo(state.phone.ip, { name: state.phone.displayName, model: state.phone.model });
       showAddDevice(false, true);
@@ -1833,7 +1932,7 @@
     const titleKey = waiting ? 'pairCatWaitingTitle' : connecting ? 'pairCatConnectingTitle' : 'pairCatFailedTitle';
     labelPairingElement('connection-heading', titleKey);
     labelPairingElement('pair-cat-status', {
-      waiting: 'pairCatWaiting',
+      waiting: state.assist ? 'assistWaitConfirm' : 'pairCatWaiting',
       fetching_relays: 'pairCatFetching',
       connecting_relay: 'pairCatConnectingRelay',
       securing: 'pairCatSecuring',
@@ -2109,6 +2208,13 @@
 
   $('open-prefs')?.addEventListener('click', () => togglePrefs(true, 'root'));
   $('add-device').addEventListener('click', () => showAddDevice(true, true));
+  $('accept-assist-invite')?.addEventListener('click', () => {
+    showAddDevice(true, true);
+    pairChannel = 'tailcat';
+    showPairPane('code');
+    labelPairingElement('connection-heading', 'assistInviteTitle');
+    api('/api/tailcat/invite', { action: 'prepare' }).catch(() => {});
+  });
   function backFromPairing() {
     if (pairPane === 'choice') showAddDevice(false, true);
     else if (pairPane === 'verify') showPairPane('code');
@@ -2117,7 +2223,8 @@
   }
   $('add-device-back').addEventListener('click', backFromPairing);
   $('pair-cat-cancel').addEventListener('click', backFromPairing);
-  $('hero-go')?.addEventListener('click', () => { if (heroLead && (!heroLead.cached || knownPins.has(heroLead.ip))) connect(heroLead); });
+  $('hero-go')?.addEventListener('click', () => { if (heroLead && (!heroLead.cached || knownPins.has(heroLead.ip))) connect(heroLead, 1, { mode: 'virtual' }); });
+  $('hero-assist')?.addEventListener('click', () => { if (heroLead && knownPins.has(heroLead.ip)) connect(heroLead, 1, { mode: 'assist' }); });
   function closePrefs() {
     togglePrefs(false);
     $(addingDevice ? 'connection-heading' : 'open-prefs').focus();

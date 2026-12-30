@@ -11,4 +11,5 @@ interface IRemoteEngine {
     int getUid();
     void attach(IBinder owner, IRemoteEngineListener listener, IRemoteTextInput textInput, IRemoteAppLauncher launcher);
     Bundle execute(String command);
+    boolean setAssistSurface(String slot, in Bundle args);
 }

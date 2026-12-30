@@ -588,3 +588,35 @@ button{cursor:pointer}
 .link-cancel{position:absolute;bottom:18px}
 
 @keyframes pop-up{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* ---- remote assist waiting card, subtle screen status pill & end action ---- */
+.assist-card{padding-top:28px}
+.assist-badge{background:var(--focus);color:#fff}
+.assist-status-row{display:flex;align-items:center;justify-content:center;min-height:36px;margin:14px 0 8px}
+.assist-state-icon{width:38px;height:38px;border-radius:11px}
+.assist-state-icon svg{width:18px;height:18px}
+.assist-title{margin:0;font-size:15.5px;line-height:22px;font-weight:var(--w-semi);color:var(--ink)}
+.assist-detail{margin:6px 0 16px;max-width:296px}
+.assist-perm-wrap{width:100%;display:flex;flex-direction:column;gap:6px;margin-bottom:14px;text-align:left}
+.assist-actions{width:100%;display:flex;flex-direction:column;gap:8px}
+.assist-actions .auth-btn{margin-top:0}
+
+.assist-pill{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:4;pointer-events:none;
+  display:inline-flex;align-items:center;gap:7px;max-width:calc(100% - 24px);padding:6px 12px;border-radius:999px;
+  background:rgba(22,24,29,.84);color:#fff;border:.5px solid rgba(255,255,255,.16);
+  box-shadow:0 6px 20px rgba(0,0,0,.22);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  font:var(--w-medium) 12px/16px var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.assist-pill-dot{width:7px;height:7px;border-radius:50%;flex:none;background:#EF4444;box-shadow:0 0 0 3px rgba(239,68,68,.24)}
+.assist-pill.warn .assist-pill-dot{background:#F59E0B;box-shadow:0 0 0 3px rgba(245,158,11,.24)}
+.assist-pill.info .assist-pill-dot{background:#60A5FA;box-shadow:0 0 0 3px rgba(96,165,250,.24)}
+
+.nav-side.right{gap:6px}
+.assist-end-btn{height:34px;padding:0 12px;border-radius:999px;border:.5px solid rgba(220,38,38,.22);
+  background:var(--err-soft);color:var(--err);font:var(--w-medium) 12px/16px var(--sans);white-space:nowrap;
+  transition:background .12s,transform .1s}
+.assist-end-btn:hover{background:rgba(220,38,38,.16)}
+.assist-end-btn:active{transform:scale(.96)}
+:root.touch .assist-end-btn{height:32px;padding:0 10px;background:rgba(239,68,68,.22);color:#FCA5A5;border-color:rgba(239,68,68,.35)}
+@media(max-width:520px){
+  .assist-end-btn{flex:0 0 auto;height:36px;padding:0 10px;margin:0 2px}
+}

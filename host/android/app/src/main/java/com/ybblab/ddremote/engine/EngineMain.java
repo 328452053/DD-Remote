@@ -31,7 +31,7 @@ import java.util.Set;
  * and hands its protected Binder to the owning app only after verifying package identity.
  */
 public final class EngineMain {
-    public static final int PROTOCOL_VERSION = 23;
+    public static final int PROTOCOL_VERSION = 27;
     private static final int MAX_FRAME = 512 * 1024;
     private static final int DEFAULT_WIDTH = 720, DEFAULT_HEIGHT = 1280, DEFAULT_DENSITY = 320;
     private static final int MIN_SIDE = 360, MAX_SIDE = 3840, MAX_PIXELS = 4_700_000;
@@ -41,6 +41,19 @@ public final class EngineMain {
     private static final Set<Integer> ALLOWED_KEYS = new HashSet<>(Arrays.asList(
             KeyEvent.KEYCODE_HOME,
             KeyEvent.KEYCODE_BACK,
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_TAB,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_ESCAPE
+    ));
+    private static final Set<Integer> ASSIST_ALLOWED_KEYS = new HashSet<>(Arrays.asList(
+            KeyEvent.KEYCODE_HOME,
+            KeyEvent.KEYCODE_BACK,
+            KeyEvent.KEYCODE_APP_SWITCH,
             KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_DPAD_LEFT,
@@ -116,7 +129,28 @@ public final class EngineMain {
                 if (target != null) target.pushAudio(streamId, ptsUs, flags, data);
             }
         });
-        EngineBinder binder = new EngineBinder(controller, audio, appUid, handler);
+        PhysicalDisplayController assistController = new PhysicalDisplayController(context);
+        AssistShellSurface assistSurface = new AssistShellSurface(context, handler, new AssistShellSurface.Callback() {
+            @Override
+            public void onIslandBoundsChanged(int[] bounds) {
+                assistController.configure(null, null, bounds);
+            }
+
+            @Override
+            public void onExclusionStatus(boolean excluded, String method) {
+                EngineBinder target = binderRef[0];
+                if (target == null) return;
+                try {
+                    target.pushState(new JSONObject()
+                            .put("type", "assist_overlay_exclusion")
+                            .put("excluded", excluded)
+                            .put("method", method)
+                            .toString());
+                } catch (Exception ignored) {
+                }
+            }
+        });
+        EngineBinder binder = new EngineBinder(controller, assistController, assistSurface, audio, appUid, handler);
         binderRef[0] = binder;
         SensitiveUseWatcher sensitiveUse = new SensitiveUseWatcher(handler, controller::getDisplayId, appUid,
                 (kind, packageName, active) -> {
@@ -178,6 +212,69 @@ public final class EngineMain {
             @Override
             public void onH264Packet(int streamId, long ptsUs, int flags, byte[] data) {
                 binder.pushH264(streamId, ptsUs, flags, data);
+            }
+        });
+        binder.assist.setListener(new PhysicalDisplayController.Listener() {
+            @Override
+            public void onFrame(long frameAtMs, byte[] jpeg) {
+                binder.pushFrame(frameAtMs, jpeg);
+            }
+
+            @Override
+            public void onH264Config(int streamId, String codec, int width, int height, int displayWidth, int displayHeight) {
+                try {
+                    binder.pushState(new JSONObject()
+                            .put("type", "video_config")
+                            .put("mode", "assist")
+                            .put("streamId", streamId)
+                            .put("codec", codec)
+                            .put("width", width)
+                            .put("height", height)
+                            .put("displayWidth", displayWidth)
+                            .put("displayHeight", displayHeight)
+                            .toString());
+                } catch (Exception ignored) {
+                }
+            }
+
+            @Override
+            public void onH264Packet(int streamId, long ptsUs, int flags, byte[] data) {
+                binder.pushH264(streamId, ptsUs, flags, data);
+            }
+
+            @Override
+            public void onDisplayChanged(int width, int height, int density, int rotation) {
+                try {
+                    binder.pushState(new JSONObject()
+                            .put("type", "assist_display_changed")
+                            .put("width", width)
+                            .put("height", height)
+                            .put("density", density)
+                            .put("rotation", rotation)
+                            .toString());
+                } catch (Exception ignored) {
+                }
+            }
+
+            @Override
+            public void onOwnerTouch(boolean active) {
+                try {
+                    binder.pushState(new JSONObject()
+                            .put("type", "assist_owner_touch")
+                            .put("active", active)
+                            .toString());
+                } catch (Exception ignored) {
+                }
+            }
+
+            @Override
+            public void onScreenLocked() {
+                try {
+                    binder.pushState(new JSONObject()
+                            .put("type", "assist_screen_locked")
+                            .toString());
+                } catch (Exception ignored) {
+                }
             }
         });
 
@@ -252,6 +349,8 @@ public final class EngineMain {
 
     private static final class EngineBinder extends IRemoteEngine.Stub {
         final VirtualDisplayController controller;
+        final PhysicalDisplayController assist;
+        final AssistShellSurface assistSurface;
         final AudioStreamer audio;
         final int ownerUid;
         final Handler handler;
@@ -265,8 +364,10 @@ public final class EngineMain {
         IBinder owner;
         IBinder.DeathRecipient death;
 
-        EngineBinder(VirtualDisplayController controller, AudioStreamer audio, int ownerUid, Handler handler) {
+        EngineBinder(VirtualDisplayController controller, PhysicalDisplayController assist, AssistShellSurface assistSurface, AudioStreamer audio, int ownerUid, Handler handler) {
             this.controller = controller;
+            this.assist = assist;
+            this.assistSurface = assistSurface;
             this.audio = audio;
             this.ownerUid = ownerUid;
             this.handler = handler;
@@ -298,9 +399,15 @@ public final class EngineMain {
                 waitingForKey = false;
             } catch (android.os.TransactionTooLargeException tooLarge) {
                 waitingForKey = true;
-                handler.post(controller::onH264DeliveryTooLarge);
+                handler.post(() -> {
+                    if (assist.isActive()) assist.onH264DeliveryTooLarge();
+                    else controller.onH264DeliveryTooLarge();
+                });
             } catch (android.os.RemoteException ignored) {
-                if (!waitingForKey) handler.post(controller::requestKeyFrame);
+                if (!waitingForKey) handler.post(() -> {
+                    if (assist.isActive()) assist.requestKeyFrame();
+                    else controller.requestKeyFrame();
+                });
                 waitingForKey = true;
             }
         }
@@ -354,6 +461,8 @@ public final class EngineMain {
                 this.textInput = null;
                 controller.setAppLauncher(null);
                 fastOfferUntilMs = android.os.SystemClock.elapsedRealtime() + 15_000L;
+                assistSurface.dismissAll();
+                assist.stop();
                 controller.setStreamEnabled(false);
                 controller.releaseKeyboardLater();
                 audio.close(); // the owning app is gone: the sound goes back to the speaker
@@ -369,7 +478,9 @@ public final class EngineMain {
 
         /** Input commands. They keep their own order but never wait behind a launch, an encoder restart or similar. */
         private static final Set<String> INPUT_OPS = new HashSet<>(Arrays.asList(
-                "touch", "tap", "swipe", "scroll", "key", "keyev", "text", "compose"));
+                "touch", "tap", "swipe", "scroll", "key", "keyev", "text", "compose",
+                "assist_touch", "assist_tap", "assist_swipe", "assist_scroll",
+                "assist_key", "assist_keyev", "assist_text", "assist_owner_touch"));
         private final Object inputGate = new Object();
         /** The frame already captured is read without the main lock: it must not wait for the encoder to start. */
         private final Object frameGate = new Object();
@@ -402,6 +513,20 @@ public final class EngineMain {
             }
         }
 
+        @Override
+        public boolean setAssistSurface(String slot, Bundle args) {
+            checkOwner();
+            long identity = Binder.clearCallingIdentity();
+            try {
+                return assistSurface.update(slot, args);
+            } catch (Throwable error) {
+                android.util.Log.w("DDRemoteEngine", "setAssistSurface failed: " + slot, error);
+                return false;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
+
         private Bundle executeLocked(String raw) {
             checkOwner();
             if (raw == null || raw.length() > 16384) {
@@ -409,7 +534,7 @@ public final class EngineMain {
             }
             long identity = Binder.clearCallingIdentity();
             try {
-                Reply reply = EngineMain.execute(controller, audio, textInput, new JSONObject(raw));
+                Reply reply = EngineMain.execute(controller, assist, assistSurface, audio, textInput, new JSONObject(raw));
                 if (reply.payload != null && reply.payload.length > MAX_FRAME) {
                     throw new IllegalStateException("frame too large");
                 }
@@ -437,6 +562,8 @@ public final class EngineMain {
 
         void shutdown(int exitCode) {
             running = false;
+            assistSurface.dismissAll();
+            assist.stop();
             audio.close();
             controller.releaseKeyboard();
             controller.shutdown();
@@ -473,8 +600,8 @@ public final class EngineMain {
                 .put("error", state.error);
     }
 
-    private static Reply execute(VirtualDisplayController controller, AudioStreamer audio, IRemoteTextInput textInput,
-            JSONObject request) throws Exception {
+    private static Reply execute(VirtualDisplayController controller, PhysicalDisplayController assist,
+            AssistShellSurface assistSurface, AudioStreamer audio, IRemoteTextInput textInput, JSONObject request) throws Exception {
         String op = request.getString("op");
         int id = controller.getDisplayId();
         JSONObject result = new JSONObject().put("ok", true).put("display", id);
@@ -585,6 +712,8 @@ public final class EngineMain {
                 return new Reply(result, null);
             }
             case "screen_locked": {
+                assistSurface.dismissAll();
+                assist.stop();
                 boolean ok = controller.onScreenLocked();
                 result.put("ok", ok);
                 if (!ok) result.put("error", controller.getLastError());
@@ -725,6 +854,165 @@ public final class EngineMain {
                 controller.releaseKeyboard();
                 boolean ok = controller.shutdown();
                 result.put("ok", ok).put("display", controller.getDisplayId());
+                return new Reply(result, null);
+            }
+            case "assist_start": {
+                boolean allowControl = request.optBoolean("allowControl", false);
+                boolean ok = assist.start(allowControl);
+                if (ok) assist.setStreamQuality(60, 0, request.optInt("scale", 800));
+                result.put("ok", ok)
+                        .put("active", assist.isActive())
+                        .put("allowControl", assist.isControlAllowed())
+                        .put("width", assist.getWidth())
+                        .put("height", assist.getHeight())
+                        .put("density", assist.getDensity())
+                        .put("rotation", assist.getRotation())
+                        .put("backend", assist.getCaptureBackend());
+                if (!ok) result.put("error", assist.getLastError());
+                return new Reply(result, null);
+            }
+            case "assist_stop": {
+                assistSurface.update(AssistShellSurface.SLOT_EDGE, null);
+                assist.stop();
+                result.put("ok", true).put("active", false);
+                return new Reply(result, null);
+            }
+            case "assist_config": {
+                Boolean allow = request.has("allowControl") ? request.getBoolean("allowControl") : null;
+                Boolean paused = request.has("paused") ? request.getBoolean("paused") : null;
+                int[] bounds = null;
+                if (request.has("overlayBounds")) {
+                    org.json.JSONArray arr = request.getJSONArray("overlayBounds");
+                    if (arr.length() == 4) {
+                        bounds = new int[]{arr.getInt(0), arr.getInt(1), arr.getInt(2), arr.getInt(3)};
+                    }
+                }
+                assist.configure(allow, paused, bounds);
+                result.put("ok", true)
+                        .put("active", assist.isActive())
+                        .put("allowControl", assist.isControlAllowed())
+                        .put("paused", assist.isPaused());
+                return new Reply(result, null);
+            }
+            case "assist_owner_touch": {
+                assist.noteOwnerTouch();
+                result.put("ok", true);
+                return new Reply(result, null);
+            }
+            case "assist_status": {
+                result.put("ok", true)
+                        .put("active", assist.isActive())
+                        .put("allowControl", assist.isControlAllowed())
+                        .put("paused", assist.isPaused())
+                        .put("width", assist.getWidth())
+                        .put("height", assist.getHeight())
+                        .put("density", assist.getDensity())
+                        .put("rotation", assist.getRotation())
+                        .put("backend", assist.getCaptureBackend());
+                return new Reply(result, null);
+            }
+            case "assist_stream": {
+                boolean jpeg = request.optBoolean("jpeg", false);
+                boolean h264 = request.optBoolean("h264", false);
+                assist.setStreamConfig(jpeg, h264);
+                if (request.optBoolean("keyframe", false)) assist.requestKeyFrame();
+                result.put("ok", assist.isActive())
+                        .put("h264Active", assist.isH264Active())
+                        .put("codec", assist.getH264CodecString())
+                        .put("streamId", assist.streamId())
+                        .put("streamWidth", assist.streamWidth())
+                        .put("streamHeight", assist.streamHeight());
+                return new Reply(result, null);
+            }
+            case "assist_keyframe": {
+                assist.requestKeyFrame();
+                result.put("ok", assist.isActive())
+                        .put("h264Active", assist.isH264Active())
+                        .put("codec", assist.getH264CodecString());
+                return new Reply(result, null);
+            }
+            case "assist_quality": {
+                assist.setStreamQuality(request.optInt("fps", 60), request.optInt("bitrate", 0), request.optInt("scale", 800));
+                return new Reply(result, null);
+            }
+            case "assist_frame": {
+                if (!assist.isActive()) throw new IllegalStateException("assist display unavailable");
+                Bundle frame = assist.capturePreviewFrame();
+                byte[] jpeg = frame == null ? null : frame.getByteArray("jpeg");
+                if (jpeg == null) throw new IllegalStateException("frame not ready");
+                result.put("frameAt", frame.getLong("frameAtMs"))
+                        .put("width", assist.getWidth())
+                        .put("height", assist.getHeight());
+                return new Reply(result, jpeg);
+            }
+            case "assist_tap": {
+                int x = coordinate(request, "x", assist.getWidth()), y = coordinate(request, "y", assist.getHeight());
+                boolean ok = assist.tap(x, y);
+                result.put("ok", ok);
+                if (!ok) result.put("error", assist.getLastError());
+                return new Reply(result, null);
+            }
+            case "assist_touch": {
+                int action = request.getInt("action");
+                org.json.JSONArray points = request.getJSONArray("pts");
+                int n = points.length();
+                if (n < 1 || n > PhysicalDisplayController.MAX_POINTERS) throw new IllegalArgumentException("pointer count");
+                int[] ids = new int[n], xs = new int[n], ys = new int[n];
+                for (int i = 0; i < n; i++) {
+                    JSONObject point = points.getJSONObject(i);
+                    ids[i] = point.getInt("id");
+                    if (ids[i] < 0 || ids[i] >= 32) throw new IllegalArgumentException("pointer id");
+                    xs[i] = coordinate(point, "x", assist.getWidth());
+                    ys[i] = coordinate(point, "y", assist.getHeight());
+                }
+                long downTime = request.optLong("downTime", System.currentTimeMillis());
+                long eventTime = request.optLong("eventTime", downTime);
+                boolean ok = assist.touch(action, request.optInt("idx", 0), ids, xs, ys, downTime, eventTime);
+                result.put("ok", ok);
+                if (!ok) result.put("error", assist.getLastError());
+                return new Reply(result, null);
+            }
+            case "assist_swipe": {
+                int x1 = coordinate(request, "x1", assist.getWidth()), y1 = coordinate(request, "y1", assist.getHeight());
+                int x2 = coordinate(request, "x2", assist.getWidth()), y2 = coordinate(request, "y2", assist.getHeight());
+                int duration = Math.max(80, Math.min(request.optInt("duration", 300), 3000));
+                boolean ok = assist.swipe(x1, y1, x2, y2, duration);
+                result.put("ok", ok);
+                if (!ok) result.put("error", assist.getLastError());
+                return new Reply(result, null);
+            }
+            case "assist_scroll": {
+                int x = coordinate(request, "x", assist.getWidth()), y = coordinate(request, "y", assist.getHeight());
+                float dx = (float) Math.max(-12.0, Math.min(12.0, request.optDouble("dx", 0.0)));
+                float dy = (float) Math.max(-12.0, Math.min(12.0, request.optDouble("dy", 0.0)));
+                boolean ok = assist.scroll(x, y, dx, dy);
+                result.put("ok", ok);
+                if (!ok) result.put("error", assist.getLastError());
+                return new Reply(result, null);
+            }
+            case "assist_key": {
+                int key = request.getInt("key");
+                if (!ASSIST_ALLOWED_KEYS.contains(key)) throw new IllegalArgumentException("unsupported key");
+                boolean ok = assist.key(key);
+                result.put("ok", ok);
+                if (!ok) result.put("error", assist.getLastError());
+                return new Reply(result, null);
+            }
+            case "assist_keyev": {
+                int key = request.getInt("key");
+                int meta = request.optInt("meta", 0) & ALLOWED_META;
+                if (!isAllowedKeyEvent(key, meta)) throw new IllegalArgumentException("unsupported key");
+                boolean ok = assist.keyEvent(key, request.optBoolean("down", true), meta, request.optInt("repeat", 0));
+                result.put("ok", ok);
+                if (!ok) result.put("error", assist.getLastError());
+                return new Reply(result, null);
+            }
+            case "assist_text": {
+                String text = request.getString("text");
+                if (text.length() > 1024) throw new IllegalArgumentException("text too long");
+                boolean ok = assist.text(text);
+                result.put("ok", ok);
+                if (!ok) result.put("error", assist.getLastError());
                 return new Reply(result, null);
             }
             case "stop":

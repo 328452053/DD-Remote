@@ -500,11 +500,11 @@ func (ps *proxySet) findRouteWithMode(ctx context.Context, anchor netip.Addr, cu
 		defer pcancel()
 		if token != "" {
 			answer := ps.awaitPresence(pctx, ip, expected, token)
-			if answer == presenceConfirmed && ctx.Err() == nil && ps.pinFor(ip) == expected && ps.tokens.get(expected) == token {
+			if answer.result == presenceConfirmed && ctx.Err() == nil && ps.pinFor(ip) == expected && ps.tokens.get(expected) == token {
 				ps.hub.markPresent(ip)
 			}
 			// A host with the right key can also answer that it needs to pair again.
-			return answer == presenceConfirmed || answer == presenceUnpaired
+			return answer.result == presenceConfirmed || answer.result == presenceUnpaired
 		}
 		pin, err := ps.probeKey(pctx, ip)
 		return err == nil && pin == expected
