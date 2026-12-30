@@ -10,10 +10,12 @@ import android.os.LocaleList
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -29,6 +31,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -91,11 +94,16 @@ fun SettingsScreen(
     val currentLangTag = currentLanguageTag(context)
 
     SubScreen(stringResource(R.string.ui_settings), onBack = onBack) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(
+            Modifier
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
             GroupTitle(stringResource(R.string.ui_settings_group_connection))
             Card {
                 SettingRow(
-                    RemoteIcons.Shield,
+                    RemoteIcons.KeyRound,
                     stringResource(R.string.ui_group_access),
                     value = accessName(access.method),
                     valueDot = if (access.ready) Ink.live else StatusWarning,
@@ -127,7 +135,7 @@ fun SettingsScreen(
                     onClick = onOpenAbout,
                 )
             }
-            Spacer(Modifier.padding(bottom = 32.dp))
+            Spacer(Modifier.height(28.dp))
         }
     }
 }
@@ -166,6 +174,10 @@ fun LanguageScreen(onBack: () -> Unit) {
     var selected by remember { mutableStateOf(currentLanguageTag(context)) }
     SubScreen(stringResource(R.string.ui_language_title), onBack = onBack) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            GroupTitle(
+                stringResource(R.string.ui_language_title),
+                infoText = stringResource(R.string.ui_language_note),
+            )
             Card {
                 APP_LANGUAGES.forEachIndexed { i, choice ->
                     if (i > 0) InsetDivider(14.dp)
@@ -176,7 +188,6 @@ fun LanguageScreen(onBack: () -> Unit) {
                     }
                 }
             }
-            GroupFooter(stringResource(R.string.ui_language_note))
         }
     }
 }
@@ -206,7 +217,7 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
     )
 
     SubScreen(stringResource(R.string.ui_group_connection), onBack = onBack) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
             GroupTitle(stringResource(R.string.ui_network_remote_group))
             Card {
                 ListRow(stringResource(R.string.lan_title), stringResource(R.string.lan_scope),
@@ -217,32 +228,36 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                     })
                 }
             }
-            GroupTitle(stringResource(R.string.ui_network_cross_group), Modifier.padding(top = 20.dp))
+            GroupTitle(
+                stringResource(R.string.ui_network_cross_group),
+                Modifier.padding(top = 18.dp),
+                infoText = stringResource(R.string.ui_network_tailnet_footer),
+            )
             TailcatConnectionSetting(app)
-            GroupFooter(stringResource(R.string.ui_settings_tailcat_note))
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Card {
                 Column(Modifier.animateContentSize()) {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconTile(RemoteIcons.Globe)
-                        Column(Modifier.weight(1f).padding(start = 11.dp, end = 8.dp)) {
+                        Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
                             Text(stringResource(R.string.ui_setup_tailscale_title), style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold, color = Ink.primary)
+                                fontWeight = FontWeight.Medium, color = Ink.primary)
                             Text(tailnetStatusText(tailnet, app.tailnet.enabled), style = MaterialTheme.typography.bodySmall,
                                 color = Ink.secondary, modifier = Modifier.padding(top = 2.dp))
                         }
+                        val statusDotColor = when {
+                            tailnetRunning && (tailnet.tagged || !tailnet.online) -> StatusWarning
+                            tailnetRunning -> Ink.live
+                            tailnetApproval || loginUrl != null -> StatusWarning
+                            tailnet.status == TailnetState.Status.ERROR -> StatusError
+                            else -> null
+                        }
                         when {
-                            tailnetRunning && tailnet.tagged -> StatusPill(stringResource(R.string.ui_tailnet_tagged), StatusWarning)
-                            tailnetRunning && !tailnet.online -> StatusPill(stringResource(R.string.ui_tailnet_reconnecting), StatusWarning)
-                            tailnetRunning -> StatusPill(stringResource(R.string.ui_tailnet_signed_in), Ink.live)
-                            tailnetApproval -> StatusPill(stringResource(R.string.ui_tailnet_needs_approval), StatusWarning)
-                            loginUrl != null -> StatusPill(stringResource(R.string.ui_tailnet_needs_login), StatusWarning)
                             waiting -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Ink.secondary)
-                            tailnet.status == TailnetState.Status.ERROR -> StatusPill(stringResource(R.string.ui_network_error_short), StatusError)
-                            else -> StatusPill(stringResource(R.string.ui_tailnet_off), Ink.secondary, showDot = false)
+                            statusDotColor != null -> StateDot(statusDotColor, size = 7.dp)
                         }
                     }
 
@@ -269,16 +284,21 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                 tailnetRunning && !remoteEnabled -> R.string.ui_tailnet_remote_off_note
                 else -> null
             }
-            GroupFooter(stringResource(tailnetWarning ?: R.string.ui_network_tailnet_footer), warning = tailnetWarning != null)
+            if (tailnetWarning != null) {
+                GroupFooter(stringResource(tailnetWarning), warning = true)
+            }
 
             // Read-only network & security posture panel
-            GroupTitle(stringResource(R.string.ui_group_addresses), Modifier.padding(top = 24.dp))
+            GroupTitle(
+                stringResource(R.string.ui_group_addresses),
+                Modifier.padding(top = 20.dp),
+                infoText = stringResource(if (lan.address != null) R.string.ui_network_exposure_hint_lan else R.string.ui_network_exposure_hint),
+            )
             val deviceDisplayName = phoneName(context, tailnet)
             InfoPanel {
                 InfoSpecItem(
                     label = stringResource(R.string.ui_phone_name),
                     value = deviceDisplayName,
-                    hint = stringResource(R.string.ui_network_name_hint),
                     onCopy = { copy(context, deviceDisplayName, R.string.ui_copied) },
                 )
                 tailnet.accountSummary.takeIf { it.isNotEmpty() }?.let { account ->
@@ -286,7 +306,6 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                     InfoSpecItem(
                         label = stringResource(R.string.ui_network_tailnet_account),
                         value = account,
-                        hint = stringResource(R.string.ui_network_tailnet_account_hint),
                         onCopy = { copy(context, account, R.string.ui_copied) },
                     )
                 }
@@ -295,7 +314,6 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                     InfoSpecItem(
                         label = stringResource(R.string.ui_network_tailnet_ip),
                         value = address,
-                        hint = tailnet.dnsName.removeSuffix(".").ifEmpty { stringResource(R.string.ui_network_tailnet_ip_hint) },
                         monospace = true,
                         onCopy = { copy(context, address, R.string.ui_copied) },
                     )
@@ -304,10 +322,9 @@ fun NetworkScreen(app: RemoteApp, onBack: () -> Unit) {
                 InfoSpecItem(
                     label = stringResource(R.string.ui_network_exposure_label),
                     value = stringResource(if (lan.address != null) R.string.ui_network_exposure_value_lan else R.string.ui_network_exposure_value),
-                    hint = stringResource(if (lan.address != null) R.string.ui_network_exposure_hint_lan else R.string.ui_network_exposure_hint),
                 )
             }
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -338,7 +355,109 @@ internal fun TailcatConnectionSetting(app: RemoteApp) {
     }
 }
 
-/** Every device that may control this phone. */
+/** Sleek individual device card showing live/recent status and key hardware & pairing metadata. */
+@Composable
+internal fun PairedDeviceCard(
+    device: PairingRegistry.TrustedDevice,
+    activeRoute: String? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val active = activeRoute != null
+    val statusText = when {
+        active -> stringResource(R.string.ui_in_use_route, routeName(activeRoute!!))
+        device.lastSeenAtMs > 0 -> lastSeen(device.lastSeenAtMs)
+        else -> deviceKind(device.platform, device.client)
+    }
+    val fallbackPlatform = platformName(device.platform)
+    val modelText = listOf(
+        com.ybblab.ddremote.DeviceNames.friendlyModel(device.model),
+        device.os.ifEmpty { fallbackPlatform },
+    ).filter { it.isNotEmpty() }.distinct().joinToString(" · ")
+    val viaText = stringResource(when (device.via) {
+        PairingRegistry.Via.CODE -> R.string.ui_via_code
+        PairingRegistry.Via.LINK -> R.string.ui_via_link
+        PairingRegistry.Via.QR -> R.string.ui_via_qr
+    })
+    val pairedDetail = listOf(
+        viaText,
+        if (device.pairedAtMs > 0) shortDate(device.pairedAtMs) else "",
+    ).filter { it.isNotEmpty() }.joinToString(" · ")
+
+    Card(modifier = modifier.clickable(onClick = onClick), contentPadding = PaddingValues(0.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconTile(deviceIcon(device.platform), size = 34.dp, symbolSize = 17.dp)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(
+                    deviceLabel(device.name, device.model),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = Ink.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    Modifier.padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .background(if (active) Ink.live else Ink.tertiary, CircleShape),
+                    )
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (active) Ink.live else Ink.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Chevron()
+        }
+        if (modelText.isNotEmpty() || pairedDetail.isNotEmpty()) {
+            InsetDivider(14.dp)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (modelText.isNotEmpty()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.ui_group_this_device), style = MaterialTheme.typography.labelSmall, color = Ink.tertiary)
+                        Text(
+                            modelText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 1.dp),
+                        )
+                    }
+                }
+                if (pairedDetail.isNotEmpty()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.ui_paired_via), style = MaterialTheme.typography.labelSmall, color = Ink.tertiary)
+                        Text(
+                            pairedDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 1.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Every device that may control this phone, presented as clean individual detail cards. */
 @Composable
 fun DevicesScreen(app: RemoteApp, onBack: () -> Unit, onOpenDevice: (String) -> Unit, onAddDevice: () -> Unit) {
     val trustVersion by app.trust.version.collectAsStateWithLifecycle()
@@ -346,18 +465,30 @@ fun DevicesScreen(app: RemoteApp, onBack: () -> Unit, onOpenDevice: (String) -> 
     val devices = remember(trustVersion, snapshot.viewers.size) { app.trust.listDevices() }
     val devicesReadable = remember(trustVersion, snapshot.viewers.size) { app.trust.storageAvailable() }
     SubScreen(stringResource(R.string.ui_devices_title), onBack = onBack) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Card {
-                devices.forEach { device ->
-                    val active = snapshot.viewers.any { it.deviceId == device.id }
-                    val status = if (active) stringResource(R.string.ui_in_use_now) else lastSeen(device.lastSeenAtMs)
-                    ListRow(deviceLabel(device.name, device.model), listOf(deviceKind(device.platform, device.client), status).filter { it.isNotEmpty() }.joinToString(" · "),
-                        leading = { IconTile(deviceIcon(device.platform)) }, onClick = { onOpenDevice(device.id) }) { Chevron() }
-                    InsetDivider()
-                }
-                if (devicesReadable) ListRow(stringResource(R.string.ui_add_device), leading = { IconTile(RemoteIcons.Add) }, onClick = onAddDevice)
+        Column(
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            GroupTitle(
+                stringResource(R.string.ui_devices_title),
+                infoText = if (devicesReadable) stringResource(R.string.ui_devices_note) else null,
+            )
+            devices.forEach { device ->
+                val active = snapshot.viewers.firstOrNull { it.deviceId == device.id }
+                PairedDeviceCard(
+                    device = device,
+                    activeRoute = active?.route?.wire,
+                    onClick = { onOpenDevice(device.id) },
+                )
             }
-            GroupFooter(stringResource(if (devicesReadable) R.string.ui_devices_note else R.string.ui_devices_unavailable))
+            if (devicesReadable) {
+                Card {
+                    SettingRow(RemoteIcons.Add, stringResource(R.string.ui_add_device), onClick = onAddDevice)
+                }
+            } else {
+                GroupFooter(stringResource(R.string.ui_devices_unavailable), warning = true)
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -386,11 +517,11 @@ fun DeviceDetailScreen(app: RemoteApp, deviceId: String, onBack: () -> Unit, onO
     SubScreen("", onBack = onBack) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(64.dp).background(MaterialTheme.colorScheme.surface, AppShapes.Card), contentAlignment = Alignment.Center) {
-                    Icon(deviceIcon(device.platform), null, tint = Ink.primary, modifier = Modifier.size(32.dp))
+                Box(Modifier.size(56.dp).background(MaterialTheme.colorScheme.surface, AppShapes.Card), contentAlignment = Alignment.Center) {
+                    Icon(deviceIcon(device.platform), null, tint = Ink.primary, modifier = Modifier.size(28.dp))
                 }
-                Text(deviceLabel(device.name, device.model), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Ink.primary,
-                    modifier = Modifier.padding(top = 12.dp))
+                Text(deviceLabel(device.name, device.model), style = MaterialTheme.typography.titleLarge, color = Ink.primary,
+                    modifier = Modifier.padding(top = 10.dp))
                 Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (active != null) { StateDot(Ink.live, 6.dp); Spacer(Modifier.width(6.dp)) }
                     Text(if (active != null) stringResource(R.string.ui_in_use_route, routeName(active.route.wire))
@@ -400,7 +531,7 @@ fun DeviceDetailScreen(app: RemoteApp, deviceId: String, onBack: () -> Unit, onO
                 }
             }
 
-            GroupTitle(stringResource(R.string.ui_group_this_device), Modifier.padding(top = 28.dp))
+            GroupTitle(stringResource(R.string.ui_group_this_device), Modifier.padding(top = 20.dp))
             Card {
                 ListRow(stringResource(R.string.ui_device_name), onClick = { renaming = true }) { TrailingValue(device.name); Chevron() }
                 DetailRow(R.string.ui_device_model, com.ybblab.ddremote.DeviceNames.friendlyModel(device.model))
@@ -408,7 +539,11 @@ fun DeviceDetailScreen(app: RemoteApp, deviceId: String, onBack: () -> Unit, onO
                 DetailRow(R.string.ui_device_client, clientName(device.client))
             }
 
-            GroupTitle(stringResource(R.string.ui_group_pairing), Modifier.padding(top = 24.dp))
+            GroupTitle(
+                stringResource(R.string.ui_group_pairing),
+                Modifier.padding(top = 18.dp),
+                infoText = stringResource(R.string.ui_devices_note),
+            )
             Card {
                 DetailRow(R.string.ui_paired_via, stringResource(when (device.via) {
                     PairingRegistry.Via.CODE -> R.string.ui_via_code
@@ -427,12 +562,11 @@ fun DeviceDetailScreen(app: RemoteApp, deviceId: String, onBack: () -> Unit, onO
                 ListRow(stringResource(R.string.ui_see_log), onClick = onOpenLog) { Chevron() }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(18.dp))
             Card {
                 ListRow(stringResource(R.string.ui_remove_device), titleColor = StatusError, onClick = { confirmRemove = true })
             }
-            GroupFooter(stringResource(R.string.ui_devices_note))
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -481,13 +615,19 @@ fun AppsScreen(app: RemoteApp, onBack: () -> Unit) {
     SubScreen(stringResource(R.string.ui_apps_row), onBack = onBack) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             item {
-                ListRow(stringResource(R.string.ui_apps_all), leading = { IconTile(RemoteIcons.Apps) }, onClick = {
-                    allowAll = !allowAll; app.appPolicy.setAllowAll(allowAll)
-                }) {
-                    RemoteSwitch(allowAll) { allowAll = it; app.appPolicy.setAllowAll(it) }
+                GroupTitle(
+                    stringResource(R.string.ui_apps_row),
+                    infoText = if (!allowAll) stringResource(R.string.ui_apps_note) else null,
+                )
+                Card {
+                    ListRow(stringResource(R.string.ui_apps_all), leading = { IconTile(RemoteIcons.Apps) }, onClick = {
+                        allowAll = !allowAll; app.appPolicy.setAllowAll(allowAll)
+                    }) {
+                        RemoteSwitch(allowAll) { allowAll = it; app.appPolicy.setAllowAll(it) }
+                    }
                 }
-                GroupFooter(stringResource(if (allowAll) R.string.ui_apps_all_note else R.string.ui_apps_note), warning = allowAll)
-                Spacer(Modifier.padding(top = 16.dp))
+                if (allowAll) GroupFooter(stringResource(R.string.ui_apps_all_note), warning = true)
+                Spacer(Modifier.padding(top = 12.dp))
             }
             val list = apps
             if (list == null) item { CircularProgressIndicator(Modifier.padding(16.dp).size(20.dp), strokeWidth = 2.dp) }

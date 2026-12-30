@@ -11,7 +11,7 @@
   const DICTS = {
     'zh-CN': {
       app: 'DD远程', phoneFrameTitle: 'Android 设备画面',
-      addDevice: '添加设备',
+      addDevice: '添加设备', addDeviceHint: '通过局域网、Tailcat 或 Tailscale 配对',
       emptyTitle: '还没有设备', emptyBody: '在 Android 设备上安装 DD远程 并开启远程控制，然后在这里添加。',
       devicesSummary: (online, total) => online === total ? `${total} 台设备在线` : `${online} 台在线，共 ${total} 台`,
       pairNearbyTitle: '局域网连接', pairNearbyHint: '两台设备连接同一 Wi‑Fi',
@@ -125,10 +125,14 @@
       signinOpen: '登录 Tailscale',
       signinWait: '在浏览器完成授权后，回到 DD远程。',
       connect: '远程控制', remoteControl: '远程控制', remoteAssist: '远程协助',
-      acceptAssistInvite: '接受协助邀请', assistInviteTitle: '接受协助邀请',
+      remoteControlDesc: '独立虚拟屏',
+      remoteAssistDesc: '需机主同意',
+      renameDevice: '备注', renamePlaceholder: n => `输入备注名（默认：${n}）`,
+      renameSave: '保存', renameCancel: '取消',
+      acceptAssistInvite: '接受协助邀请', acceptAssistHint: '输入或扫描对方的一次性协助邀请', assistInviteTitle: '接受协助邀请',
       assistOfferBadge: '远程协助请求',
       assistOfferTitle: n => `${n} 请求远程协助`,
-      assistOfferDesc: perm => perm === 'view_only' ? '对方邀请你查看屏幕，确认后可查看实时画面。' : '对方邀请你协助操作手机，对方确认后即可开始。',
+      assistOfferDesc: perm => perm === 'view_only' ? '对方邀请你查看屏幕，确认后可查看实时画面。' : '对方邀请你协助操作这台 Android 设备，对方确认后即可开始。',
       assistAccept: '接受协助', assistDismiss: '忽略',
       assistWaitConfirm: '核对两端的校验码。对方点击「确认开始共享」后将自动进入协助画面。',
       phonesTitle: '我的设备', discoveredTitle: '新发现的 Android 设备',
@@ -136,7 +140,7 @@
       refreshDevices: '刷新设备', pullToRefresh: '松手刷新', refreshingDevices: '正在刷新…',
       refreshedDevices: '已更新', refreshDevicesFailed: '暂无法刷新', refreshSyncTimeout: '同步超时，请重试',
       online: '在线', routes: { accountless: 'Tailcat（免登录）', lan: '同一 Wi‑Fi', direct: '经 Tailscale · 直连', derp: '经 Tailscale · 中转', peerRelay: '经 Tailscale · 中转' },
-      checkingDevice: '正在确认状态…', unconfirmedDevice: '暂未确认在线', last: '上次使用',
+      checkingDevice: '正在确认状态…', unconfirmedDevice: '暂未确认在线',
       errorTitle: 'Tailscale 无法启动', signOut: '退出登录',
       signOutAsk: '退出 Tailscale 登录？这台设备会清除本地身份、已信任的安全校验码和配对令牌，之后可换账号重新登录。',
       signedIn: n => n ? `已登录 · ${n}` : '已登录',
@@ -186,7 +190,7 @@
     },
     en: {
       app: 'DD-Remote', phoneFrameTitle: 'Android device screen',
-      addDevice: 'Add device',
+      addDevice: 'Add device', addDeviceHint: 'Pair over Wi-Fi, Tailcat or Tailscale',
       emptyTitle: 'No devices yet', emptyBody: 'Install DD-Remote on your Android device and turn on Remote, then add it here.',
       devicesSummary: (online, total) => online === total ? `${total} ${total === 1 ? 'device' : 'devices'} online` : `${online} of ${total} online`,
       pairNearbyTitle: 'Local network', pairNearbyHint: 'Both devices are on the same Wi-Fi',
@@ -300,10 +304,14 @@
       signinOpen: 'Sign in to Tailscale',
       signinWait: 'Waiting for authorization in your browser. Return to DD-Remote when it finishes.',
       connect: 'Remote control', remoteControl: 'Remote control', remoteAssist: 'Remote assist',
-      acceptAssistInvite: 'Accept assist invite', assistInviteTitle: 'Accept assist invite',
+      remoteControlDesc: 'Virtual screen',
+      remoteAssistDesc: 'Needs owner approval',
+      renameDevice: 'Rename', renamePlaceholder: n => `Custom name (default: ${n})`,
+      renameSave: 'Save', renameCancel: 'Cancel',
+      acceptAssistInvite: 'Accept assist invite', acceptAssistHint: 'Join with a one-time assist invitation', assistInviteTitle: 'Accept assist invite',
       assistOfferBadge: 'Remote assist request',
       assistOfferTitle: n => `${n} requested remote assist`,
-      assistOfferDesc: perm => perm === 'view_only' ? 'Invited you to view their screen. Sharing begins after they confirm.' : 'Invited you to help operate their phone. Sharing begins after they confirm.',
+      assistOfferDesc: perm => perm === 'view_only' ? 'Invited you to view their screen. Sharing begins after they confirm.' : 'Invited you to help operate their Android device. Sharing begins after they confirm.',
       assistAccept: 'Accept assist', assistDismiss: 'Dismiss',
       assistWaitConfirm: 'Check that the codes match. Assist starts automatically once they tap Start sharing.',
       phonesTitle: 'My devices', discoveredTitle: 'Discovered Android devices',
@@ -311,7 +319,7 @@
       refreshDevices: 'Refresh devices', pullToRefresh: 'Release to refresh', refreshingDevices: 'Refreshing…',
       refreshedDevices: 'Updated', refreshDevicesFailed: 'Could not refresh', refreshSyncTimeout: 'Sync timed out. Try again.',
       online: 'Online', routes: { accountless: 'Tailcat (no sign-in)', lan: 'Same Wi‑Fi', direct: 'Via Tailscale · direct', derp: 'Via Tailscale · relay', peerRelay: 'Via Tailscale · relay' },
-      checkingDevice: 'Checking status…', unconfirmedDevice: 'Online status unconfirmed', last: 'Last used',
+      checkingDevice: 'Checking status…', unconfirmedDevice: 'Online status unconfirmed',
       errorTitle: 'Tailscale could not start', signOut: 'Sign out',
       signOutAsk: 'Sign out of Tailscale? This device clears its local identity, trusted verification codes and pairing tokens so you can sign in with another account.',
       signedIn: n => n ? `Signed in · ${n}` : 'Signed in',
@@ -469,7 +477,7 @@
     }
   }
 
-  let state = { state: 'starting' }, phones = [], heroLead = null;
+  let state = { state: 'starting' }, phones = [];
   const homeCacheKey = 'ios-home-snapshot';
   let savedHome = {};
   if (iosHome) {
@@ -607,13 +615,37 @@
   const ART = ['cobalt', 'obsidian', 'aurora', 'iris', 'sunset', 'glacier'];
   let phoneInfo = {};
   try { phoneInfo = JSON.parse(recall('phone-info') || '{}') || {}; } catch (_) { phoneInfo = {}; }
-  function phoneLabel(p, model = true) {
+  const aliasStorageKey = 'dd-remote-device-aliases';
+  let deviceAliases = (() => {
+    try { const parsed = JSON.parse(recall(aliasStorageKey) || '{}'); return parsed && typeof parsed === 'object' ? parsed : {}; }
+    catch (_) { return {}; }
+  })();
+  const aliasKeyFor = p => (p && (knownPins.get(p.ip) || p.ip)) || '';
+  function deviceAlias(p) {
+    const k = aliasKeyFor(p);
+    return (k && deviceAliases[k]) || (p?.ip && deviceAliases[p.ip]) || '';
+  }
+  function saveDeviceAlias(p, nextName) {
+    const clean = String(nextName || '').trim().slice(0, 40);
+    const k = aliasKeyFor(p);
+    if (!k) return;
+    if (clean) deviceAliases[k] = clean;
+    else { delete deviceAliases[k]; if (p?.ip) delete deviceAliases[p.ip]; }
+    remember(aliasStorageKey, JSON.stringify(deviceAliases));
+    renderPhones();
+  }
+  function originalPhoneLabel(p, model = true) {
     if (knownPins.has(p.ip) || (p.cached && p.trusted)) {
       const info = phoneInfo[p.ip];
       if (info?.name) return model ? withModel(info.name, info.model) : shortName(info.name);
       if (p.displayName) return model ? withModel(p.displayName, p.model) : shortName(p.displayName);
     }
     return pretty(p.name) || p.ip;
+  }
+  function phoneLabel(p, model = true) {
+    const custom = deviceAlias(p);
+    if (custom) return custom;
+    return originalPhoneLabel(p, model);
   }
   // Home shows the name alone: a bracketed model makes it too long to read at a glance.
   const shortName = name => String(name || '').replace(/\s*[(（][^()（）]*[)）]\s*$/, '').trim() || String(name || '').trim();
@@ -690,48 +722,176 @@
     setChildren(host, card);
   }
 
-  function phoneRow(p, last) {
+  let expandedPhoneIP = '';
+  let renamingPhoneIP = '';
+
+  const controlModeIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18h3"/></svg>';
+  const assistModeIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3"/><path d="M8 21h8M12 17v4m5-13 5-5m-5 0h5v5"/></svg>';
+  const renamePencilIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  const modeChevron = '<svg class="phone-mode-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+
+  function collapseExpandedDevice() {
+    if (!expandedPhoneIP && !renamingPhoneIP) return false;
+    expandedPhoneIP = '';
+    renamingPhoneIP = '';
+    renderPhones();
+    return true;
+  }
+
+  function phoneRow(p) {
     const trusted = knownPins.has(p.ip);
+    const expandable = trusted && !p.discovered;
+    const expanded = expandable && expandedPhoneIP === p.ip;
+    const renaming = expanded && renamingPhoneIP === p.ip;
+    const disabled = !!p.cached && !trusted;
     const wrap = document.createElement('div');
-    wrap.className = 'phone-row-wrap';
+    wrap.className = 'phone-row-wrap' + (expanded ? ' expanded' : '');
     wrap.dataset.ip = p.ip;
+
+    const head = document.createElement('div');
+    head.className = 'phone-row-head';
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.ip = p.ip;
-    b.className = 'row' + (p.checking || p.online || (p.discovered && p.discoverable) ? '' : ' offline');
-    // Once the core has confirmed the pairing, a saved address can be tried while its status is checked.
-    b.disabled = !!p.cached && !trusted;
+    b.className = 'row phone-row-btn' + (p.checking || p.online || (p.discovered && p.discoverable) ? '' : ' offline');
+    b.disabled = disabled;
+    if (expandable) b.setAttribute('aria-expanded', String(expanded));
     b.innerHTML = `<span class="phone-row-art"></span><span class="text"><span class="t-body"></span><span class="t-small"><i class="dot${p.online && !p.cached ? ' ok' : ''}"></i><span></span></span></span>` +
-      `<span class="phone-meta-right">${p.ip === last ? `<span class="phone-last">${T.last}</span>` : ''}${!trusted && !b.disabled ? chevron : ''}</span>`;
+      `<span class="phone-meta-right">${!disabled ? chevron : ''}</span>`;
     b.querySelector('.phone-row-art').appendChild(artElement(p, false));
     b.querySelector('.t-body').textContent = phoneLabel(p, false);
     b.querySelector('.t-small span').textContent = phoneStatus(p);
-    b.addEventListener('click', () => { if (!b.disabled) connect(p, 1, { mode: 'virtual' }); });
-    wrap.appendChild(b);
-    if (trusted && !p.discovered) {
-      const assistBtn = document.createElement('button');
-      assistBtn.type = 'button';
-      assistBtn.className = 'row-assist-btn';
-      assistBtn.disabled = b.disabled;
-      assistBtn.textContent = T.remoteAssist;
-      assistBtn.addEventListener('click', e => {
-        e.stopPropagation();
-        if (!assistBtn.disabled) connect(p, 1, { mode: 'assist' });
+    b.addEventListener('click', () => {
+      if (b.disabled) return;
+      if (expandable) {
+        if (expandedPhoneIP === p.ip) {
+          expandedPhoneIP = '';
+          renamingPhoneIP = '';
+        } else {
+          expandedPhoneIP = p.ip;
+          renamingPhoneIP = '';
+        }
+        renderPhones();
+      } else {
+        connect(p, 1, { mode: 'virtual' });
+      }
+    });
+    head.appendChild(b);
+
+    if (expanded) {
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'phone-rename-btn' + (renaming ? ' active' : '');
+      renameBtn.setAttribute('aria-label', T.renameDevice);
+      renameBtn.setAttribute('title', T.renameDevice);
+      renameBtn.setAttribute('aria-pressed', String(renaming));
+      renameBtn.innerHTML = renamePencilIcon;
+      renameBtn.addEventListener('click', e => {
+        e?.stopPropagation?.();
+        renamingPhoneIP = renaming ? '' : p.ip;
+        renderPhones();
+        if (!renaming) {
+          const inp = $('phone-list')?.querySelector?.('.phone-rename-input');
+          if (inp) { inp.focus(); inp.select?.(); }
+        }
       });
-      wrap.appendChild(assistBtn);
+      head.appendChild(renameBtn);
+    }
+    wrap.appendChild(head);
+
+    if (expanded) {
+      const drawer = document.createElement('div');
+      drawer.className = 'phone-drawer';
+      if (renaming) {
+        const form = document.createElement('form');
+        form.className = 'phone-rename-form';
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.maxLength = 40;
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.className = 'pair-input phone-rename-input';
+        input.value = deviceAlias(p);
+        input.placeholder = T.renamePlaceholder(originalPhoneLabel(p, false));
+        const actions = document.createElement('div');
+        actions.className = 'phone-rename-actions';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn secondary phone-rename-cancel';
+        cancelBtn.textContent = T.renameCancel;
+        cancelBtn.addEventListener('click', () => {
+          renamingPhoneIP = '';
+          renderPhones();
+        });
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'submit';
+        saveBtn.className = 'btn primary phone-rename-save';
+        saveBtn.textContent = T.renameSave;
+        actions.appendChild(cancelBtn);
+        actions.appendChild(saveBtn);
+        form.appendChild(input);
+        form.appendChild(actions);
+        form.addEventListener('submit', e => {
+          e.preventDefault();
+          const val = input.value;
+          renamingPhoneIP = '';
+          saveDeviceAlias(p, val);
+        });
+        drawer.appendChild(form);
+      } else {
+        const grid = document.createElement('div');
+        grid.className = 'phone-mode-grid';
+
+        const controlBtn = document.createElement('button');
+        controlBtn.type = 'button';
+        controlBtn.className = 'phone-mode-btn control';
+        controlBtn.disabled = disabled;
+        controlBtn.innerHTML = `<span class="phone-mode-top"><span class="phone-mode-icon">${controlModeIcon}</span>${modeChevron}</span>` +
+          `<span class="phone-mode-copy"><span class="phone-mode-title"></span><span class="phone-mode-desc"></span></span>`;
+        controlBtn.querySelector('.phone-mode-title').textContent = T.remoteControl;
+        controlBtn.querySelector('.phone-mode-desc').textContent = T.remoteControlDesc;
+        controlBtn.addEventListener('click', () => {
+          expandedPhoneIP = '';
+          renamingPhoneIP = '';
+          connect(p, 1, { mode: 'virtual' });
+        });
+
+        const assistBtn = document.createElement('button');
+        assistBtn.type = 'button';
+        assistBtn.className = 'phone-mode-btn assist';
+        assistBtn.disabled = disabled;
+        assistBtn.innerHTML = `<span class="phone-mode-top"><span class="phone-mode-icon">${assistModeIcon}</span>${modeChevron}</span>` +
+          `<span class="phone-mode-copy"><span class="phone-mode-title"></span><span class="phone-mode-desc"></span></span>`;
+        assistBtn.querySelector('.phone-mode-title').textContent = T.remoteAssist;
+        assistBtn.querySelector('.phone-mode-desc').textContent = T.remoteAssistDesc;
+        assistBtn.addEventListener('click', () => {
+          expandedPhoneIP = '';
+          renamingPhoneIP = '';
+          connect(p, 1, { mode: 'assist' });
+        });
+
+        grid.appendChild(controlBtn);
+        grid.appendChild(assistBtn);
+        drawer.appendChild(grid);
+      }
+      wrap.appendChild(drawer);
     }
     return wrap;
   }
 
-  function renderPhoneRows(list, devices, last) {
-    const signature = JSON.stringify([resolveLang(langPref), last, devices.map(p =>
-      [p.ip, p.name, phoneLabel(p), phoneArt(p), p.online, p.route, p.cached, p.discovered, p.discoverable, p.checking, knownPins.has(p.ip)])]);
+  function renderPhoneRows(list, devices) {
+    // Keep the rename input undisturbed while the user is typing during background SSE refreshes.
+    if (renamingPhoneIP && list.contains?.(document.activeElement) && document.activeElement?.classList?.contains?.('phone-rename-input')) {
+      return;
+    }
+    const signature = JSON.stringify([resolveLang(langPref), expandedPhoneIP, renamingPhoneIP, devices.map(p =>
+      [p.ip, p.name, phoneLabel(p), originalPhoneLabel(p, false), phoneArt(p), p.online, p.route, p.cached, p.discovered, p.discoverable, p.checking, knownPins.has(p.ip)])]);
     if (list.dataset.rendered === signature) return;
     list.dataset.rendered = signature;
-    const focusedIP = list.contains(document.activeElement) ? document.activeElement?.dataset.ip : '';
-    const rows = devices.map(p => phoneRow(p, last));
+    const focusedIP = list.contains?.(document.activeElement) ? document.activeElement?.dataset?.ip : '';
+    const rows = devices.map(p => phoneRow(p));
     setChildren(list, ...rows);
-    if (focusedIP) rows.find(row => row.dataset.ip === focusedIP)?.focus({ preventScroll: true });
+    if (focusedIP && !renamingPhoneIP) rows.find(row => row.dataset.ip === focusedIP)?.querySelector?.('button.row')?.focus?.({ preventScroll: true });
   }
 
   function renderPhones() {
@@ -749,6 +909,7 @@
         if (p.trusted && !knownPins.has(p.ip)) trusted.push({ ...p, cached: true });
       }
     }
+    // First prefer the best reachable route per physical device (pin), then pin the last-used device to the top.
     trusted.sort((a, b) => (b.online - a.online) || Number(b.route === 'accountless') - Number(a.route === 'accountless') || Number(b.route === 'lan') - Number(a.route === 'lan') || Number(b.ip === last) - Number(a.ip === last) ||
       phoneLabel(a).localeCompare(phoneLabel(b)));
     const displayed = new Set();
@@ -758,45 +919,26 @@
       displayed.add(pin);
       return true;
     });
+    const lastPin = (last && knownPins.get(last)) || '';
+    const isLastDevice = p => Boolean(last && (p.ip === last || (lastPin && knownPins.get(p.ip) === lastPin)));
+    devices.sort((a, b) => Number(isLastDevice(b)) - Number(isLastDevice(a)) || (b.online - a.online) || Number(b.route === 'accountless') - Number(a.route === 'accountless') || Number(b.route === 'lan') - Number(a.route === 'lan') ||
+      phoneLabel(a).localeCompare(phoneLabel(b)));
     const trustedIPs = new Set(trusted.map(p => p.ip));
     // Unpaired LAN phones are offered only inside local pairing.
     const discovered = [...visible.values()].filter(p => (p.discoverable || p.tailnetPeer) && !trustedIPs.has(p.ip) && p.route !== 'lan')
       .map(p => ({ ...p, discovered: true }))
       .sort((a, b) => Number(Boolean(b.discoverable)) - Number(Boolean(a.discoverable)) || phoneLabel(a).localeCompare(phoneLabel(b)));
-    $('discovered-phones').hidden = iosHome || discovered.length === 0;
-    if (!iosHome) renderPhoneRows($('discovered-list'), discovered, last);
-    renderAssistOffers(devices);
-    const lead = devices.length === 1 ? devices[0] : null;
-    heroLead = lead || null;
-    $('hero-card').hidden = !lead;
-    $('phones').classList.toggle('solo', !!lead);
-    if (lead) {
-      $('hero-title').textContent = phoneLabel(lead, false);
-      $('hero-dot').classList.toggle('on', !!lead.online && !lead.cached);
-      $('hero-status').textContent = phoneStatus(lead);
-      const art = artElement(lead, true);
-      const heroArt = $('hero-art');
-      if (heroArt.dataset.art !== art.className) {
-        heroArt.dataset.art = art.className;
-        setChildren(heroArt, art);
-      }
-      $('hero-go').hidden = false;
-      const canConnect = !lead.cached || knownPins.has(lead.ip);
-      $('hero-go').disabled = !canConnect;
-      $('hero-go').textContent = T.remoteControl;
-      $('hero-go').classList.toggle('primary', canConnect);
-      $('hero-go').classList.toggle('secondary', !canConnect);
-      const heroAssist = $('hero-assist');
-      if (heroAssist) {
-        heroAssist.hidden = !knownPins.has(lead.ip);
-        heroAssist.disabled = !canConnect;
-        heroAssist.textContent = T.remoteAssist;
-      }
+    if (expandedPhoneIP && !devices.some(d => d.ip === expandedPhoneIP)) {
+      expandedPhoneIP = '';
+      renamingPhoneIP = '';
     }
-    const rows = lead ? [] : devices.slice();
+    $('discovered-phones').hidden = iosHome || discovered.length === 0;
+    if (!iosHome) renderPhoneRows($('discovered-list'), discovered);
+    renderAssistOffers(devices);
+    const rows = devices.slice();
     if (iosHome) rows.push(...discovered);
     $('phone-list').hidden = rows.length === 0;
-    renderPhoneRows($('phone-list'), rows, last);
+    renderPhoneRows($('phone-list'), rows);
     const empty = pinsLoaded && !checking && devices.length === 0 && discovered.length === 0;
     $('empty-stage').hidden = !empty;
     const emptyBody = $('empty-body');
@@ -810,7 +952,7 @@
       else emptyBody.textContent = T.emptyBody;
     }
     $('phones').classList.toggle('empty', empty);
-    $('phones-card').hidden = empty || (!lead && rows.length === 0 && $('discovered-phones').hidden);
+    $('phones-card').hidden = empty || (rows.length === 0 && $('discovered-phones').hidden);
     const online = devices.filter(p => p.online && !p.cached).length;
     $('home-summary').textContent = devicesReady && devices.length > 1 && (online > 0 || !devices.some(p => p.checking)) ? T.devicesSummary(online, devices.length) : '';
     if (iosHome && pinsLoaded && devicesReady && cacheSettled && state.state !== 'starting' && state.state !== 'error') {
@@ -1146,8 +1288,6 @@
     } catch (_) {}
   }
 
-  const shieldIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3z"/><path d="m9.5 12 1.8 1.8 3.5-3.6"/></svg>';
-
   function renderPins() {
     const list = $('pins-list'), empty = $('pins-empty'), count = $('pins-count'), val = $('pref-pins-val');
     if (val) val.textContent = knownPins.size ? T.secPinsCount(knownPins.size) : T.secPinsNone;
@@ -1167,21 +1307,28 @@
     for (const item of items) {
       // The pairing record keeps only the network name; the device list knows what the owner calls the phone.
       const live = phones.find(p => p.ip === item.ip) || {};
-      const displayName = phoneLabel({ ...item, displayName: item.displayName || live.displayName, model: item.model || live.model });
+      const device = { ...item, displayName: item.displayName || live.displayName, model: item.model || live.model, online: Boolean(live.online), route: live.route || item.route };
+      const displayName = phoneLabel(device, false);
       const code = formatPin(item.pin);
-      const row = document.createElement('div');
-      row.className = 'pin-row';
-      row.innerHTML = `<div class="pin-row-top"><span class="tile ok">${shieldIcon}</span><span class="text"><span class="t-body"></span><span class="t-small"></span></span></div>` +
-        `<div class="pin-row-code"><span class="pin-code-text"></span><span class="pin-row-actions">` +
+      const routeText = live.route === 'accountless'
+        ? T.routes.accountless
+        : live.route === 'lan'
+          ? `${T.routes.lan} · ${item.ip}`
+          : (T.routes[live.route] ? `${T.routes[live.route]} · ${item.ip}` : item.ip);
+      const card = document.createElement('div');
+      card.className = 'trust-device-card';
+      card.innerHTML = `<div class="trust-device-head"><span class="trust-device-art"></span><span class="trust-device-meta"><span class="trust-device-name"></span><span class="trust-device-sub"><i class="dot${live.online ? ' ok' : ''}"></i><span></span></span></span></div>` +
+        `<div class="trust-device-foot"><span class="trust-device-code"><span class="info-label"></span><span class="pin-code-text"></span></span><span class="pin-row-actions">` +
         `<button type="button" class="btn-text pin-copy"></button><button type="button" class="btn-text danger-text pin-forget"></button></span></div>`;
-      row.querySelector('.t-body').textContent = displayName;
-      // A Tailcat address is a long key-derived IPv6 that tells a person nothing; name the method instead.
-      row.querySelector('.t-small').textContent = live.route === 'accountless' ? T.routes.accountless : item.ip;
-      row.querySelector('.pin-code-text').textContent = code;
-      const copyBtn = row.querySelector('.pin-copy');
+      card.querySelector('.trust-device-art').appendChild(artElement(device, false));
+      card.querySelector('.trust-device-name').textContent = displayName;
+      card.querySelector('.trust-device-sub span').textContent = routeText;
+      card.querySelector('.info-label').textContent = T.pairVerifyLabel;
+      card.querySelector('.pin-code-text').textContent = code;
+      const copyBtn = card.querySelector('.pin-copy');
       copyBtn.textContent = T.copy;
       copyBtn.addEventListener('click', () => copyText(code, copyBtn));
-      const forgetBtn = row.querySelector('.pin-forget');
+      const forgetBtn = card.querySelector('.pin-forget');
       forgetBtn.textContent = T.removeTrust;
       forgetBtn.addEventListener('click', async () => {
         if (!confirm(T.removeTrustAsk(displayName))) return;
@@ -1193,7 +1340,7 @@
           render();
         } catch (_) {}
       });
-      list.appendChild(row);
+      list.appendChild(card);
     }
   }
 
@@ -2223,8 +2370,6 @@
   }
   $('add-device-back').addEventListener('click', backFromPairing);
   $('pair-cat-cancel').addEventListener('click', backFromPairing);
-  $('hero-go')?.addEventListener('click', () => { if (heroLead && (!heroLead.cached || knownPins.has(heroLead.ip))) connect(heroLead, 1, { mode: 'virtual' }); });
-  $('hero-assist')?.addEventListener('click', () => { if (heroLead && knownPins.has(heroLead.ip)) connect(heroLead, 1, { mode: 'assist' }); });
   function closePrefs() {
     togglePrefs(false);
     $(addingDevice ? 'connection-heading' : 'open-prefs').focus();
@@ -2240,6 +2385,15 @@
   $('open-shortcuts')?.addEventListener('click', () => showPrefsPage('shortcuts'));
   $('open-privacy')?.addEventListener('click', () => showPrefsPage('privacy'));
   $('open-licenses')?.addEventListener('click', () => showPrefsPage('licenses'));
+  document.querySelectorAll('.info-tip-btn[data-tip-target]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = $(btn.dataset.tipTarget);
+      if (!target) return;
+      const next = target.hidden;
+      target.hidden = !next;
+      btn.setAttribute('aria-expanded', String(next));
+    });
+  });
 
   // Closes the topmost sheet or settings page; false when there is none.
   function closeTop() {
@@ -2256,6 +2410,12 @@
       backFromPairing();
       return true;
     }
+    if (renamingPhoneIP) {
+      renamingPhoneIP = '';
+      renderPhones();
+      return true;
+    }
+    if (collapseExpandedDevice()) return true;
     return false;
   }
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && closeTop()) e.preventDefault(); });

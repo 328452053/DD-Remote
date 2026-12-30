@@ -264,6 +264,7 @@ fun ConnectionLogScreen(app: RemoteApp, onBack: () -> Unit, onOpenUse: (String) 
                 value = search, onValueChange = { search = it }, singleLine = true,
                 label = { Text(stringResource(R.string.ui_log_search)) },
                 placeholder = { Text(stringResource(R.string.ui_log_search_hint)) },
+                shape = AppShapes.Control,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
@@ -272,7 +273,7 @@ fun ConnectionLogScreen(app: RemoteApp, onBack: () -> Unit, onOpenUse: (String) 
             Box(Modifier.weight(1f)) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(), state = list,
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 32.dp),
             ) {
                 if (intact == false) {
                     item(key = "integrity_warning", contentType = "warning") {
@@ -804,19 +805,11 @@ private fun UseCard(uses: List<Item.Use>, live: Set<String>, onOpenUse: (String)
         onClick = { if (single) onOpenUse(newest.session) else open = !open },
         shape = AppShapes.Card,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            0.5.dp,
-            when {
-                isLive -> Ink.live.copy(alpha = 0.38f)
-                isAssist -> AccentBlue.copy(alpha = 0.28f)
-                else -> Ink.cardBorder
-            },
-        ),
         modifier = Modifier.fillMaxWidth().shadow(
-            elevation = 2.dp, shape = AppShapes.Card, ambientColor = Color(0x14101828), spotColor = Color(0x10101828),
+            elevation = 0.5.dp, shape = AppShapes.Card, ambientColor = Color(0x0A101828), spotColor = Color(0x08101828),
         ),
     ) {
-        Column(Modifier.padding(horizontal = 13.dp, vertical = 11.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     deviceIcon(newest.device.platform),
@@ -935,16 +928,18 @@ private fun UseCard(uses: List<Item.Use>, live: Set<String>, onOpenUse: (String)
 
 @Composable
 private fun ModeBadge(isAssist: Boolean) {
-    Surface(
-        shape = CircleShape,
-        color = if (isAssist) AccentBlue.copy(alpha = 0.12f) else Ink.fill,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        Box(
+            Modifier.size(6.dp).background(if (isAssist) AccentBlue else Ink.tertiary, CircleShape),
+        )
         Text(
             stringResource(if (isAssist) R.string.ui_log_mode_assist else R.string.ui_log_mode_control),
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = if (isAssist) AccentBlue else Ink.secondary,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
         )
     }
 }
@@ -1106,9 +1101,8 @@ private fun PermissionCard(group: LogDigest.Group) {
     val who = if (devices.isEmpty()) stringResource(R.string.ui_log_no_controller) else devices.joinToString(", ")
 
     Surface(
-        shape = AppShapes.Control,
+        shape = AppShapes.Card,
         color = StatusWarning.copy(alpha = 0.06f),
-        border = BorderStroke(0.5.dp, StatusWarning.copy(alpha = 0.25f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.Top) {
@@ -1164,12 +1158,11 @@ private fun repeatTitle(count: Int, title: String): String =
 @Composable
 private fun AlertTimelineCard(title: String, who: String, detail: String, tint: Color) {
     Surface(
-        shape = AppShapes.Control,
-        color = tint.copy(alpha = 0.08f),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.28f)),
+        shape = AppShapes.Card,
+        color = tint.copy(alpha = 0.07f),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.titleSmall, color = tint, modifier = Modifier.weight(1f))
                 if (who.isNotEmpty()) {
@@ -1402,21 +1395,30 @@ fun SessionDetailScreen(app: RemoteApp, session: String, onBack: () -> Unit) {
 @Composable
 private fun Stat(label: String, value: String, modifier: Modifier) {
     Surface(
-        shape = AppShapes.Control,
+        shape = AppShapes.Card,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, Ink.cardBorder),
-        modifier = modifier.then(
-            Modifier.shadow(
-                elevation = 2.dp,
-                shape = AppShapes.Control,
-                ambientColor = Color(0x14101828),
-                spotColor = Color(0x10101828),
-            )
+        modifier = modifier.shadow(
+            elevation = 0.5.dp,
+            shape = AppShapes.Card,
+            ambientColor = Color(0x0A101828),
+            spotColor = Color(0x08101828),
         ),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = Ink.secondary, maxLines = 1)
-            Text(value, style = MaterialTheme.typography.titleSmall, color = Ink.primary, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 11.dp)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Ink.secondary,
+                maxLines = 1,
+            )
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                color = Ink.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 3.dp),
+            )
         }
     }
 }

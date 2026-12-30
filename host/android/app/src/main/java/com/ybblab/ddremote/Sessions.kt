@@ -62,6 +62,9 @@ class Sessions(private val app: RemoteApp) {
     private val _problem = MutableStateFlow<StartProblem?>(null)
     /** Why remote is not on right now, until a try goes through. */
     val problem: StateFlow<StartProblem?> = _problem.asStateFlow()
+    private val _notificationsReady = MutableStateFlow(NotificationGate.ready(app))
+    /** Continuously refreshed notification permission + channel state. */
+    val notificationsReady: StateFlow<Boolean> = _notificationsReady.asStateFlow()
     private var lastReofferAt = 0L
     private var nextTryAt = 0L
     private var failures = 0
@@ -74,6 +77,7 @@ class Sessions(private val app: RemoteApp) {
         retryRequested.set(false)
         _enabled.value = on
         _problem.value = null
+        _notificationsReady.value = NotificationGate.ready(app)
         if (on) {
             if (newlyEnabled) requestBatteryExemption()
             if (app.lock.isSet.value && app.tailnet.enabled) app.tailnet.start()
@@ -109,6 +113,8 @@ class Sessions(private val app: RemoteApp) {
 
     /** Reads the session's state again; the pages call this about once a second while shown. */
     fun poll() {
+        val notifOk = NotificationGate.ready(app)
+        _notificationsReady.value = notifOk
         _snapshot.value = Snapshot(
             state = RemoteService.state,
             startedAtMs = RemoteService.startedAtMs,
@@ -116,6 +122,12 @@ class Sessions(private val app: RemoteApp) {
             engineReady = app.bridge.ready(),
         )
         _engineRunning.value = app.bridge.ready()
+        if (!notifOk && _enabled.value) {
+            _problem.value = StartProblem.NOTIFICATIONS
+        } else if (notifOk && _problem.value == StartProblem.NOTIFICATIONS) {
+            _problem.value = null
+            nextTryAt = 0L
+        }
         if (!_enabled.value) return
         // An engine that runs but lost touch with the app offers itself again.
         val now = android.os.SystemClock.elapsedRealtime()

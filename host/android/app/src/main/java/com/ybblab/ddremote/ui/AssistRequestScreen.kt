@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ybblab.ddremote.AssistCoordinator
 import com.ybblab.ddremote.R
@@ -101,38 +102,41 @@ fun AssistRequestScreen(app: RemoteApp, onBack: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Active session card
+            // Active session card: unified iOS displayLarge timer, calm dot, zero loud badges.
             val active = assistState.active
             if (active != null) {
                 val elapsed = AssistCoordinator.formatTimer(
                     (nowMs - active.startedAtMs).coerceAtLeast(0L),
                 )
-                Card(contentPadding = PaddingValues(20.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        StatusPill(
-                            text = stringResource(
+                Card(contentPadding = PaddingValues(14.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiveDot(
+                            color = if (assistState.reconnecting || active.paused) StatusWarning else Ink.live,
+                            listening = !active.paused,
+                        )
+                        Text(
+                            stringResource(
                                 when {
                                     assistState.reconnecting -> R.string.assist_island_reconnecting
                                     active.paused -> R.string.assist_island_paused_short
-                                    else -> R.string.assist_island_active_short
+                                    else -> R.string.assist_title
                                 },
-                                elapsed,
                             ),
-                            color = if (assistState.reconnecting || active.paused) StatusWarning else StatusError,
-                            pulsing = !active.paused,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            elapsed,
-                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
-                            color = Ink.primary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink.secondary,
                         )
                     }
                     Text(
-                        active.controllerName,
-                        style = MaterialTheme.typography.titleLarge,
+                        elapsed,
+                        style = MaterialTheme.typography.displayLarge,
                         color = Ink.primary,
-                        modifier = Modifier.padding(top = 14.dp),
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                    Text(
+                        active.controllerName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink.secondary,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                     Segmented(
                         options = listOf(
@@ -148,7 +152,7 @@ fun AssistRequestScreen(app: RemoteApp, onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                     )
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 14.dp),
+                        Modifier.fillMaxWidth().padding(top = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (active.permission == AssistCoordinator.Permission.CONTROL) {
@@ -171,7 +175,7 @@ fun AssistRequestScreen(app: RemoteApp, onBack: () -> Unit) {
             }
 
             if (!remoteEnabled || !running) {
-                Card(contentPadding = PaddingValues(18.dp)) {
+                Card(contentPadding = PaddingValues(14.dp)) {
                     Text(
                         stringResource(R.string.assist_needs_service_title),
                         style = MaterialTheme.typography.titleMedium,
