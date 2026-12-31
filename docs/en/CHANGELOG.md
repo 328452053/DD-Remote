@@ -8,6 +8,14 @@
 All notable changes to DD-Remote are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.1]
+
+- Added app clone and secondary-profile support: authorize and run app clones, work profiles, and private spaces independently with per-profile isolation for launch, input, audio, and privacy alerts (thanks to @dlushu in #41).
+- Redesigned Allowed Apps: replaced "Allow all apps" with an explicit allowlist (existing allow-all settings migrate automatically; new installs stay off by default), with top-bar Select all, profile tabs, and cross-profile search.
+- Virtual desktop and Task Manager now use corner icon badges to distinguish cloned, work, and private apps while keeping labels clean.
+
+When upgrading from 0.5.0, updating the Android host alone is enough—0.5.0 controllers remain compatible. The iPhone/iPad IPA requires self-signing. Self-signed Windows and macOS installers may trigger system warnings, and the macOS package is not notarized by Apple.
+
 ## [0.5.0]
 
 - Added Remote Assist mode alongside virtual-screen Remote Control, supporting initiation from either side and one-time accountless invitations for helping on the phone's real screen.
